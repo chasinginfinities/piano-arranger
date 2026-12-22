@@ -1,0 +1,11 @@
+{
+  "name": "piano-arranger",
+  "displayName": "Piano Arranger",
+  "version": "0.1.0",
+  "description": "Arrange MIDI, MusicXML, and lead sheets into playable solo piano scores (e.g. Chopin Ballade No. 1 style) with MuseScore 4 export and playability critique.",
+  "suggestedPrompts": [
+    "Arrange this MIDI file for solo piano similar to Chopin Ballade No. 1",
+    "Inspect my song and propose a Romantic piano arrangement plan before writing notes",
+    "Make bars 9-16 stormier with wider left-hand arpeggios and validate hand playability"
+  ]
+}

@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "piano-arranger"
+version = "0.1.0"
+description = "Symbolic solo piano arranging toolkit & Antigravity agent plugin with MuseScore 4 MusicXML export."
+readme = "README.md"
+requires-python = ">=3.9"
+license = {text = "MIT"}
+dependencies = []
+
+[project.optional-dependencies]
+gemini = ["google-genai>=1.0.0"]
+dev = ["pytest>=7.0.0"]
+
+[project.scripts]
+piano-arranger = "piano_arranger.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

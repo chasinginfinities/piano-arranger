@@ -1,0 +1,168 @@
+{
+  "title": "Autumn Elegy",
+  "composer": "Original Demo",
+  "key": "G minor",
+  "tempo_bpm": 92.0,
+  "time_signature": {"beats": 4, "beat_type": 4},
+  "measures": [
+    {
+      "number": 1,
+      "section": "Theme I",
+      "chords": [{"symbol": "Gm", "offset": 0.0}],
+      "melody": [
+        {"pitch": 67, "offset": 0.0, "duration": 1.5, "velocity": 76},
+        {"pitch": 70, "offset": 1.5, "duration": 0.5, "velocity": 74},
+        {"pitch": 74, "offset": 2.0, "duration": 2.0, "velocity": 82}
+      ]
+    },
+    {
+      "number": 2,
+      "section": "Theme I",
+      "chords": [{"symbol": "Cm", "offset": 0.0}],
+      "melody": [
+        {"pitch": 75, "offset": 0.0, "duration": 1.0, "velocity": 80},
+        {"pitch": 74, "offset": 1.0, "duration": 1.0, "velocity": 76},
+        {"pitch": 72, "offset": 2.0, "duration": 2.0, "velocity": 74}
+      ]
+    },
+    {
+      "number": 3,
+      "section": "Theme I",
+      "chords": [{"symbol": "D7", "offset": 0.0}],
+      "melody": [
+        {"pitch": 72, "offset": 0.0, "duration": 1.5, "velocity": 78},
+        {"pitch": 70, "offset": 1.5, "duration": 0.5, "velocity": 74},
+        {"pitch": 69, "offset": 2.0, "duration": 1.0, "velocity": 72},
+        {"pitch": 66, "offset": 3.0, "duration": 1.0, "velocity": 70}
+      ]
+    },
+    {
+      "number": 4,
+      "section": "Theme I",
+      "chords": [{"symbol": "Gm", "offset": 0.0}],
+      "melody": [
+        {"pitch": 67, "offset": 0.0, "duration": 3.0, "velocity": 74},
+        {"pitch": 69, "offset": 3.0, "duration": 1.0, "velocity": 70}
+      ]
+    },
+    {
+      "number": 5,
+      "section": "Lyrical Contrast",
+      "chords": [{"symbol": "Eb", "offset": 0.0}],
+      "melody": [
+        {"pitch": 70, "offset": 0.0, "duration": 1.5, "velocity": 78},
+        {"pitch": 74, "offset": 1.5, "duration": 0.5, "velocity": 78},
+        {"pitch": 75, "offset": 2.0, "duration": 2.0, "velocity": 84}
+      ]
+    },
+    {
+      "number": 6,
+      "section": "Lyrical Contrast",
+      "chords": [{"symbol": "Bb", "offset": 0.0}],
+      "melody": [
+        {"pitch": 77, "offset": 0.0, "duration": 1.5, "velocity": 84},
+        {"pitch": 75, "offset": 1.5, "duration": 0.5, "velocity": 80},
+        {"pitch": 74, "offset": 2.0, "duration": 2.0, "velocity": 78}
+      ]
+    },
+    {
+      "number": 7,
+      "section": "Lyrical Contrast",
+      "chords": [{"symbol": "Cm", "offset": 0.0}],
+      "melody": [
+        {"pitch": 72, "offset": 0.0, "duration": 1.0, "velocity": 78},
+        {"pitch": 74, "offset": 1.0, "duration": 1.0, "velocity": 80},
+        {"pitch": 75, "offset": 2.0, "duration": 2.0, "velocity": 82}
+      ]
+    },
+    {
+      "number": 8,
+      "section": "Lyrical Contrast",
+      "chords": [{"symbol": "D", "offset": 0.0}],
+      "melody": [
+        {"pitch": 74, "offset": 0.0, "duration": 3.0, "velocity": 80},
+        {"pitch": 72, "offset": 3.0, "duration": 1.0, "velocity": 76}
+      ]
+    },
+    {
+      "number": 9,
+      "section": "Agitato Development",
+      "chords": [{"symbol": "Gm", "offset": 0.0}],
+      "melody": [
+        {"pitch": 74, "offset": 0.0, "duration": 1.0, "velocity": 86},
+        {"pitch": 75, "offset": 1.0, "duration": 1.0, "velocity": 88},
+        {"pitch": 77, "offset": 2.0, "duration": 1.0, "velocity": 90},
+        {"pitch": 79, "offset": 3.0, "duration": 1.0, "velocity": 92}
+      ]
+    },
+    {
+      "number": 10,
+      "section": "Agitato Development",
+      "chords": [{"symbol": "F", "offset": 0.0}],
+      "melody": [
+        {"pitch": 81, "offset": 0.0, "duration": 1.5, "velocity": 94},
+        {"pitch": 79, "offset": 1.5, "duration": 0.5, "velocity": 90},
+        {"pitch": 77, "offset": 2.0, "duration": 2.0, "velocity": 88}
+      ]
+    },
+    {
+      "number": 11,
+      "section": "Agitato Development",
+      "chords": [{"symbol": "Eb", "offset": 0.0}],
+      "melody": [
+        {"pitch": 79, "offset": 0.0, "duration": 1.5, "velocity": 92},
+        {"pitch": 77, "offset": 1.5, "duration": 0.5, "velocity": 88},
+        {"pitch": 75, "offset": 2.0, "duration": 2.0, "velocity": 86}
+      ]
+    },
+    {
+      "number": 12,
+      "section": "Agitato Development",
+      "chords": [{"symbol": "D7", "offset": 0.0}],
+      "melody": [
+        {"pitch": 74, "offset": 0.0, "duration": 2.0, "velocity": 90},
+        {"pitch": 78, "offset": 2.0, "duration": 2.0, "velocity": 94}
+      ]
+    },
+    {
+      "number": 13,
+      "section": "Heroic Climax",
+      "chords": [{"symbol": "Gm", "offset": 0.0}],
+      "melody": [
+        {"pitch": 79, "offset": 0.0, "duration": 1.5, "velocity": 98},
+        {"pitch": 82, "offset": 1.5, "duration": 0.5, "velocity": 100},
+        {"pitch": 86, "offset": 2.0, "duration": 2.0, "velocity": 104}
+      ]
+    },
+    {
+      "number": 14,
+      "section": "Heroic Climax",
+      "chords": [{"symbol": "Cm", "offset": 0.0}],
+      "melody": [
+        {"pitch": 84, "offset": 0.0, "duration": 1.5, "velocity": 100},
+        {"pitch": 82, "offset": 1.5, "duration": 0.5, "velocity": 98},
+        {"pitch": 79, "offset": 2.0, "duration": 2.0, "velocity": 96}
+      ]
+    },
+    {
+      "number": 15,
+      "section": "Heroic Climax",
+      "chords": [
+        {"symbol": "Cm", "offset": 0.0},
+        {"symbol": "D7", "offset": 2.0}
+      ],
+      "melody": [
+        {"pitch": 80, "offset": 0.0, "duration": 2.0, "velocity": 100},
+        {"pitch": 78, "offset": 2.0, "duration": 2.0, "velocity": 98}
+      ]
+    },
+    {
+      "number": 16,
+      "section": "Heroic Climax",
+      "chords": [{"symbol": "Gm", "offset": 0.0}],
+      "melody": [
+        {"pitch": 79, "offset": 0.0, "duration": 4.0, "velocity": 102}
+      ]
+    }
+  ]
+}

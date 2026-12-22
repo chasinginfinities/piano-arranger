@@ -1,0 +1,122 @@
+"""Tests for the Chopin Ballade 1 arranger, Playability Critic, and end-to-end CLI."""
+
+import io
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+from piano_arranger.arranger import create_arrangement_plan, parse_note_dsl, realize_arrangement
+from piano_arranger.cli import main as cli_main
+from piano_arranger.critic import critique_score
+from piano_arranger.models import (
+    ArrangedMeasure,
+    ArrangedScore,
+    ArrangementSpec,
+    LeadSheet,
+    PianoEvent,
+    TimeSignature,
+)
+
+EXAMPLES_DIR = Path(__file__).resolve().parent.parent / "examples"
+
+
+class TestArrangerCriticAndCLI(unittest.TestCase):
+    def setUp(self) -> None:
+        data = json.loads((EXAMPLES_DIR / "autumn_elegy_leadsheet.json").read_text(encoding="utf-8"))
+        self.lead = LeadSheet.from_dict(data)
+
+    def test_chopin_ballade_arrangement_passes_critic(self) -> None:
+        for meter in ("4/4", "6/4"):
+            plan = create_arrangement_plan(self.lead, style_id="chopin-ballade-1", target_meter=meter)
+            score = realize_arrangement(self.lead, ArrangementSpec(plan=plan))
+            report = critique_score(score)
+            self.assertTrue(report.passed, f"Critic failed for meter {meter}: {report.summary} {report.issues}")
+            self.assertGreaterEqual(report.score, 85.0)
+            self.assertLessEqual(report.stats["max_rh_span_semitones"], 12)
+            self.assertLessEqual(report.stats["max_lh_span_semitones"], 12)
+            self.assertGreaterEqual(len(report.stats["distinct_textures"]), 4)
+
+    def test_compact_note_dsl_and_custom_measure_override(self) -> None:
+        events = parse_note_dsl("G4:1.5, Bb4:0.5, [D5+G5]:2.0, [D5,F#5,A5]:1.0, R:1.0")
+        self.assertEqual(len(events), 5)
+        self.assertEqual(events[2].pitches, (74, 79))
+        self.assertEqual(events[3].pitches, (74, 78, 81))
+        self.assertTrue(events[4].is_rest)
+
+        plan = create_arrangement_plan(self.lead, style_id="chopin-ballade-1", add_intro=False, add_coda=False)
+        spec = ArrangementSpec(
+            plan=plan,
+            measure_overrides={
+                1: {
+                    "right_hand": "G4:1.0, Bb4:1.0, [D5+G5]:2.0",
+                    "dynamics": "pp",
+                    "expression": "sotto voce",
+                }
+            },
+        )
+        score = realize_arrangement(self.lead, spec)
+        self.assertEqual(score.measures[0].dynamics, "pp")
+        self.assertEqual(score.measures[0].expression, "sotto voce")
+        self.assertEqual(score.measures[0].right_hand[2].pitches, (74, 79))
+
+    def test_critic_catches_unplayable_span_overflow_and_muddy_bass(self) -> None:
+        bad_measure = ArrangedMeasure(
+            number=1,
+            time_signature=TimeSignature(4, 4),
+            key="G minor",
+            right_hand=[
+                # 18-semitone unplayable chord + measure overflow (offset 3, dur 2 in 4/4)
+                PianoEvent(pitches=(60, 78), offset=0.0, duration=2.0, voice=1),
+                PianoEvent(pitches=(72,), offset=3.0, duration=2.0, voice=1),
+            ],
+            left_hand=[
+                # Muddy low minor third below C3 (MIDI 36, 39)
+                PianoEvent(pitches=(36, 39), offset=0.0, duration=4.0, voice=2),
+            ],
+        )
+        bad_score = ArrangedScore(
+            title="Bad Test",
+            arranger="test",
+            style_id="chopin-ballade-1",
+            key="G minor",
+            time_signature=TimeSignature(4, 4),
+            tempo_bpm=100.0,
+            measures=[bad_measure],
+        )
+        report = critique_score(bad_score)
+        self.assertFalse(report.passed)
+        codes = {i.code for i in report.issues}
+        self.assertIn("HAND_SPAN_UNPLAYABLE", codes)
+        self.assertIn("MEASURE_OVERFLOW", codes)
+        self.assertIn("MUDDY_LOW_CHORD", codes)
+
+    def test_cli_end_to_end_plan_and_build(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            spec_path = tmp_dir / "spec.json"
+            xml_path = tmp_dir / "out.musicxml"
+            mid_path = tmp_dir / "out.mid"
+            lead_path = str(EXAMPLES_DIR / "autumn_elegy_leadsheet.json")
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc1 = cli_main(["plan", lead_path, "--style", "chopin-ballade-1", "--meter", "6/4", "-o", str(spec_path)])
+            self.assertEqual(rc1, 0)
+            self.assertTrue(spec_path.is_file())
+
+            buf2 = io.StringIO()
+            with redirect_stdout(buf2):
+                rc2 = cli_main(
+                    ["build", lead_path, "--spec", str(spec_path), "-o", str(xml_path), "--midi", str(mid_path), "--json"]
+                )
+            self.assertEqual(rc2, 0)
+            payload = json.loads(buf2.getvalue())
+            self.assertTrue(payload["critique"]["passed"])
+            self.assertTrue(xml_path.is_file())
+            self.assertTrue(mid_path.is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()
