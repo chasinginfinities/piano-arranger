@@ -4,14 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "piano-arranger"
-version = "0.1.0"
-description = "Symbolic solo piano arranging toolkit & Antigravity agent plugin with MuseScore 4 MusicXML export."
+version = "0.2.0"
+description = "Audio/YouTube/MIDI-to-solo-piano arranging toolkit & Antigravity agent plugin with MuseScore 4 MusicXML export."
 readme = "README.md"
 requires-python = ">=3.9"
 license = {text = "MIT"}
 dependencies = []
 
 [project.optional-dependencies]
+audio = ["yt-dlp>=2024.8.6"]
+audio-ml = ["yt-dlp>=2024.8.6", "demucs>=4.0.1", "basic-pitch>=0.3.0"]
 gemini = ["google-genai>=1.0.0"]
 dev = ["pytest>=7.0.0"]
 

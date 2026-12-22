@@ -1,27 +1,29 @@
 ---
 name: arrange-piano
 description: >-
-  Arrange songs (MIDI, MusicXML, or JSON lead sheets) into playable solo piano
-  scores compatible with MuseScore 4, including classical style transformations
-  such as Chopin Ballade No. 1, automated playability critique, and iterative
-  bar-level refinement using the local piano-arranger toolkit.
+  Arrange songs (YouTube URLs, Spotify links, MP3/M4A/WAV audio, MIDI,
+  MusicXML, or JSON lead sheets) into playable solo piano scores compatible
+  with MuseScore 4, including classical style transformations such as Chopin
+  Ballade No. 1, automated playability critique, and iterative bar-level
+  refinement using the local piano-arranger toolkit.
 ---
 
 # Solo Piano Arranger Workflow (Antigravity-Native)
 
-Use this skill whenever the user wants to arrange a song for solo piano, apply
-a composer/piece style (such as *Chopin Ballade No. 1*), iterate on specific
-measures, validate pianist playability, or export MuseScore 4 files.
+Use this skill whenever the user wants to arrange a song (audio, YouTube,
+Spotify, MIDI, or MusicXML) for solo piano, apply a composer/piece style (such
+as *Chopin Ballade No. 1*), iterate on specific measures, validate pianist
+playability, or export MuseScore 4 files.
 
 This workflow runs **directly on Antigravity's own agent & quota** — no
 separate `GEMINI_API_KEY` is needed. You act as the musical arranger and call
-the deterministic `piano_arranger` Python toolkit to inspect inputs, compile
-MusicXML/MIDI, validate playability, and render via MuseScore 4.
+the deterministic `piano_arranger` Python toolkit to ingest audio, inspect
+inputs, compile MusicXML/MIDI, validate playability, and render via MuseScore 4.
 
 ## Locating the Toolkit
 
-Run commands from the `piano-arranger` repository (or set `PYTHONPATH` to its
-`src` directory, e.g., `/Users/raymond/.gemini/antigravity/scratch/piano-arranger/src`):
+Run commands using the `piano-arranger` repository at
+`/Users/raymond/.gemini/antigravity/scratch/piano-arranger`:
 
 ```bash
 PYTHONPATH=/Users/raymond/.gemini/antigravity/scratch/piano-arranger/src python3 -m piano_arranger <subcommand>
@@ -29,14 +31,36 @@ PYTHONPATH=/Users/raymond/.gemini/antigravity/scratch/piano-arranger/src python3
 
 If installed in a virtualenv (`pip install -e .`), you can call `piano-arranger` directly.
 
-## Step 1: Inspect the Musical Input
+## Step 0 (For Audio / YouTube / Spotify Inputs): Ingest to LeadSheet
 
-Inspect the user's `.mid`, `.musicxml`, `.mxl`, or `.json` lead sheet and check
-available styles:
+First check available audio tools (`afconvert`, `ffmpeg`, `yt-dlp`, `demucs`, `basic-pitch`):
 
 ```bash
-PYTHONPATH=... python3 -m piano_arranger inspect <input_file> --json
-PYTHONPATH=... python3 -m piano_arranger styles --json
+PYTHONPATH=/Users/raymond/.gemini/antigravity/scratch/piano-arranger/src python3 -m piano_arranger audio-status
+```
+
+Then ingest the audio file or URL into a reusable symbolic LeadSheet JSON (and
+optional extracted MIDI) so subsequent arrangement iterations are instant:
+
+```bash
+PYTHONPATH=/Users/raymond/.gemini/antigravity/scratch/piano-arranger/src python3 -m piano_arranger ingest <audio_or_url> \
+  -o work/leadsheet.json \
+  --save-midi work/extracted.mid \
+  --start 0 --duration 45
+```
+
+- Local `.mp3`, `.m4a`, `.aac`, `.flac`, `.wav`, `.aiff` work out of the box on macOS via `afconvert` + the built-in pure-Python DSP analyzer.
+- YouTube URLs and Spotify track URLs (resolved DRM-safely via Spotify oEmbed + YouTube audio match) require `yt-dlp`.
+- For dense full-band mixes, Demucs stem separation and Basic Pitch neural transcription are used automatically when installed.
+- Always inspect `work/leadsheet.json` and, if needed, clean up any obvious audio-extraction hiccups (e.g., pass `--tempo`, `--source-key`, or fix a stray chord/melody note in `work/leadsheet.json`) before arranging!
+
+## Step 1: Inspect the Musical Input
+
+Inspect the `.json`, `.mid`, `.musicxml`, `.mxl`, or audio source and check available styles:
+
+```bash
+PYTHONPATH=/Users/raymond/.gemini/antigravity/scratch/piano-arranger/src python3 -m piano_arranger inspect work/leadsheet.json --json
+PYTHONPATH=/Users/raymond/.gemini/antigravity/scratch/piano-arranger/src python3 -m piano_arranger styles --json
 ```
 
 Identify:
@@ -51,7 +75,7 @@ Generate a baseline `ArrangementSpec` JSON, then **customize it thoughtfully**
 to match the user's prompt rather than accepting a flat default:
 
 ```bash
-PYTHONPATH=... python3 -m piano_arranger plan <input_file> \
+PYTHONPATH=/Users/raymond/.gemini/antigravity/scratch/piano-arranger/src python3 -m piano_arranger plan work/leadsheet.json \
   --style chopin-ballade-1 \
   --meter 6/4 \
   -o work/arrangement_spec.json
@@ -73,16 +97,13 @@ When editing `work/arrangement_spec.json`:
     `articulations` (`"accent"`, `"tenuto"`, `"staccato"`, `"arpeggiate"`),
     `slur_start`, `slur_stop`.
 
-For complex requests, briefly summarize the section-by-section plan to the user
-so they can approve or steer the artistic direction.
-
 ## Step 3: Build, Critique, and Iterate Until Clean
 
 Compile the spec into MuseScore-compatible MusicXML + MIDI and inspect the
 automated **Playability & Theory Critic** output:
 
 ```bash
-PYTHONPATH=... python3 -m piano_arranger build <input_file> \
+PYTHONPATH=/Users/raymond/.gemini/antigravity/scratch/piano-arranger/src python3 -m piano_arranger build work/leadsheet.json \
   --spec work/arrangement_spec.json \
   -o out/<piece>.musicxml \
   --midi out/<piece>.mid \
@@ -93,23 +114,16 @@ Check the `critique` object:
 - **Zero errors required (`passed: true`):** Fix any `MEASURE_OVERFLOW`,
   `VOICE_OVERLAP`, `HAND_SPAN_UNPLAYABLE`, `TOO_MANY_NOTES_IN_HAND`, or
   `OUT_OF_PIANO_RANGE`.
-- **Address playability warnings:** Resolve `MUDDY_LOW_CHORD` (keep chords below
-  C3 as open octaves/5ths), `HAND_CROSSING`, `FAST_LEAP`, and unwanted
-  `HARMONIC_CLASH` warnings by refining `measure_overrides` or section textures
-  and re-running `build`.
+- **Address playability warnings:** Resolve `MUDDY_LOW_CHORD`, `HAND_CROSSING`,
+  `FAST_LEAP`, and unwanted `HARMONIC_CLASH` warnings by refining
+  `measure_overrides` or section textures and re-running `build`.
 
 ## Step 4: Render with MuseScore 4 (When Installed)
 
-Check if MuseScore 4 CLI is installed:
+Check MuseScore 4 CLI status and export `.mscz`, `.pdf`, or `.mp3` previews:
 
 ```bash
-PYTHONPATH=... python3 -m piano_arranger musescore-status
-```
-
-If available, export `.mscz`, `.pdf`, or `.mp3` previews directly:
-
-```bash
-PYTHONPATH=... python3 -m piano_arranger build <input_file> \
+PYTHONPATH=/Users/raymond/.gemini/antigravity/scratch/piano-arranger/src python3 -m piano_arranger build work/leadsheet.json \
   --spec work/arrangement_spec.json \
   -o out/<piece>.musicxml \
   --render mscz,pdf,mp3

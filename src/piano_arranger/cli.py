@@ -9,18 +9,27 @@ from pathlib import Path
 from typing import List, Optional
 
 from .arranger import create_arrangement_plan, realize_arrangement
+from .audio.pipeline import AudioIngestOptions, get_audio_tool_status, ingest_audio
+from .audio.sources import is_audio_source
 from .critic import critique_score
-from .midi_io import load_midi_leadsheet, write_score_midi
-from .models import ArrangementSpec, LeadSheet
+from .midi_io import load_midi_leadsheet, write_leadsheet_midi, write_score_midi
+from .models import ArrangementSpec, LeadSheet, TimeSignature
 from .musescore import get_musescore_status, render_with_musescore
 from .musicxml_io import load_musicxml_leadsheet, write_musicxml
-from .styles import get_style, list_styles
+from .styles import list_styles
 from .theory import midi_to_note_name, parse_key
 
 
-def load_leadsheet(path: str | Path) -> LeadSheet:
-    """Load a LeadSheet from `.json`, `.mid`/`.midi`, or `.musicxml`/`.xml`/`.mxl`."""
-    p = Path(path)
+def load_leadsheet(
+    source: str | Path,
+    audio_options: Optional[AudioIngestOptions] = None,
+) -> LeadSheet:
+    """Load a LeadSheet from `.json`, `.mid`, `.musicxml`/`.mxl`, local audio, YouTube, or Spotify URL."""
+    src_str = str(source)
+    if is_audio_source(src_str):
+        return ingest_audio(src_str, options=audio_options).leadsheet
+
+    p = Path(src_str)
     ext = p.suffix.lower()
     if ext == ".json":
         return LeadSheet.from_dict(json.loads(p.read_text(encoding="utf-8")))
@@ -28,7 +37,27 @@ def load_leadsheet(path: str | Path) -> LeadSheet:
         return load_midi_leadsheet(p)
     if ext in (".musicxml", ".xml", ".mxl"):
         return load_musicxml_leadsheet(p)
-    raise ValueError(f"Unsupported input format {ext!r}. Use .json, .mid, .musicxml, or .mxl.")
+    raise ValueError(
+        f"Unsupported input {src_str!r}. Use .json, .mid, .musicxml/.mxl, "
+        "local audio (.mp3/.m4a/.wav/.flac), or a YouTube/Spotify URL."
+    )
+
+
+def _audio_opts_from_args(args: argparse.Namespace) -> AudioIngestOptions:
+    meter_raw = getattr(args, "source_meter", None)
+    stems_flag = getattr(args, "stems", None)
+    use_stems = "auto" if stems_flag is None else ("always" if stems_flag else "never")
+    return AudioIngestOptions(
+        start_sec=float(getattr(args, "start", 0.0) or 0.0),
+        duration_sec=getattr(args, "duration", None),
+        time_signature=TimeSignature.parse(meter_raw) if meter_raw else None,
+        tempo_bpm=getattr(args, "tempo", None),
+        key=getattr(args, "source_key", None),
+        quantize_grid=float(getattr(args, "grid", 0.5) or 0.5),
+        backend=str(getattr(args, "backend", "auto") or "auto"),
+        use_stems=use_stems,
+        title=getattr(args, "title", None),
+    )
 
 
 def _cmd_styles(args: argparse.Namespace) -> int:
@@ -56,8 +85,67 @@ def _cmd_styles(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_audio_status(args: argparse.Namespace) -> int:
+    st = get_audio_tool_status()
+    if args.json:
+        print(json.dumps(st.to_dict(), indent=2))
+        return 0
+    print(f"Local audio decoding: {'READY' if st.can_decode_local_audio else 'MISSING'} "
+          f"(afconvert={st.afconvert or 'no'}, ffmpeg={st.ffmpeg or 'no'})")
+    print(f"YouTube / Spotify:    {'READY' if st.can_ingest_youtube else 'NEEDS yt-dlp'} "
+          f"(yt-dlp={st.yt_dlp or 'no'})")
+    print(f"Neural stems (Demucs): {st.demucs or 'not installed (using built-in DSP)'}")
+    print(f"Basic Pitch neural:    {st.basic_pitch or 'not installed (using built-in DSP)'}")
+    if st.recommended_next_install:
+        print("Optional upgrades:")
+        for tip in st.recommended_next_install:
+            print(f"  - {tip}")
+    return 0
+
+
+def _cmd_ingest(args: argparse.Namespace) -> int:
+    opts = _audio_opts_from_args(args)
+    result = ingest_audio(args.source, options=opts)
+    lead = result.leadsheet
+
+    if args.output:
+        out = Path(args.output)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(lead.to_dict(), indent=2), encoding="utf-8")
+
+    if args.save_midi:
+        write_leadsheet_midi(lead, args.save_midi)
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "output": args.output,
+                    "midi": args.save_midi,
+                    "source_kind": result.source_kind,
+                    "backend_used": result.backend_used,
+                    "stems_used": result.stems_used,
+                    "duration_sec": result.duration_sec,
+                    "notes": result.notes,
+                    "leadsheet": lead.to_dict(),
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    for note in result.notes:
+        print(f"[ingest] {note}")
+    if args.output:
+        print(f"LeadSheet JSON: {args.output}")
+    if args.save_midi:
+        print(f"Extracted MIDI: {args.save_midi}")
+    print(f"Summary: {lead.title} | {lead.key} | {lead.time_signature} | {lead.tempo_bpm:.1f} BPM | {len(lead.measures)} bars")
+    return 0
+
+
 def _cmd_inspect(args: argparse.Namespace) -> int:
-    lead = load_leadsheet(args.input)
+    lead = load_leadsheet(args.input, audio_options=_audio_opts_from_args(args))
     if args.output:
         out = Path(args.output)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -94,7 +182,7 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
 
 
 def _cmd_plan(args: argparse.Namespace) -> int:
-    lead = load_leadsheet(args.input)
+    lead = load_leadsheet(args.input, audio_options=_audio_opts_from_args(args))
     plan = create_arrangement_plan(
         lead,
         style_id=args.style,
@@ -172,7 +260,7 @@ def _export_and_report(
 
 
 def _cmd_build(args: argparse.Namespace) -> int:
-    lead = load_leadsheet(args.input)
+    lead = load_leadsheet(args.input, audio_options=_audio_opts_from_args(args))
     spec_data = json.loads(Path(args.spec).read_text(encoding="utf-8"))
     spec = ArrangementSpec.from_dict(spec_data)
     render_exts = [e for e in (args.render or "").split(",") if e.strip()]
@@ -188,7 +276,12 @@ def _cmd_build(args: argparse.Namespace) -> int:
 
 
 def _cmd_arrange(args: argparse.Namespace) -> int:
-    lead = load_leadsheet(args.input)
+    lead = load_leadsheet(args.input, audio_options=_audio_opts_from_args(args))
+    if args.save_leadsheet:
+        lp = Path(args.save_leadsheet)
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        lp.write_text(json.dumps(lead.to_dict(), indent=2), encoding="utf-8")
+
     if args.api:
         from .llm_gemini import generate_spec_with_gemini
 
@@ -231,7 +324,7 @@ def _cmd_arrange(args: argparse.Namespace) -> int:
 
 
 def _cmd_validate(args: argparse.Namespace) -> int:
-    lead = load_leadsheet(args.input)
+    lead = load_leadsheet(args.input, audio_options=_audio_opts_from_args(args))
     if args.spec:
         spec = ArrangementSpec.from_dict(json.loads(Path(args.spec).read_text(encoding="utf-8")))
     else:
@@ -271,13 +364,38 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = p.add_subparsers(dest="command", required=True)
 
+    def add_audio_flags(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument("--start", type=float, default=0.0, help="Audio clip start offset in seconds")
+        sp.add_argument("--duration", type=float, default=None, help="Audio clip max duration in seconds")
+        sp.add_argument("--tempo", type=float, default=None, help="Optional known source tempo override (BPM)")
+        sp.add_argument("--source-key", default=None, help="Optional known source key override for audio")
+        sp.add_argument("--source-meter", default=None, help="Optional source meter for audio (default: 4/4)")
+        sp.add_argument("--grid", type=float, default=0.5, help="Audio melody quantization grid in beats (default: 0.5)")
+        sp.add_argument("--backend", default="auto", choices=["auto", "dsp", "basic-pitch"])
+        sp.add_argument("--stems", dest="stems", action="store_true", default=None, help="Force Demucs stem separation")
+        sp.add_argument("--no-stems", dest="stems", action="store_false", help="Disable Demucs stem separation")
+        sp.add_argument("--title", default=None, help="Optional song title override")
+
     s_styles = sub.add_parser("styles", help="List available piano arrangement styles.")
     s_styles.add_argument("--json", action="store_true")
     s_styles.set_defaults(func=_cmd_styles)
 
-    s_inspect = sub.add_parser("inspect", help="Inspect a MIDI, MusicXML, or JSON lead sheet.")
-    s_inspect.add_argument("input", help="Path to .mid, .musicxml, .mxl, or .json")
+    s_ast = sub.add_parser("audio-status", help="Check available audio decoding, YouTube, and neural MIR tools.")
+    s_ast.add_argument("--json", action="store_true")
+    s_ast.set_defaults(func=_cmd_audio_status)
+
+    s_ing = sub.add_parser("ingest", help="Extract a symbolic LeadSheet JSON (and optional MIDI) from audio or URL.")
+    s_ing.add_argument("source", help="Local audio (.mp3/.m4a/.wav/.flac), YouTube URL, or Spotify track URL")
+    s_ing.add_argument("-o", "--output", help="Write extracted LeadSheet JSON to file")
+    s_ing.add_argument("--save-midi", default=None, help="Also save extracted LeadSheet as MIDI")
+    add_audio_flags(s_ing)
+    s_ing.add_argument("--json", action="store_true")
+    s_ing.set_defaults(func=_cmd_ingest)
+
+    s_inspect = sub.add_parser("inspect", help="Inspect a MIDI, MusicXML, JSON, audio file, or YouTube/Spotify URL.")
+    s_inspect.add_argument("input", help="Path to .mid, .musicxml, .mxl, .json, audio file, or URL")
     s_inspect.add_argument("-o", "--output", help="Optionally write canonical LeadSheet JSON")
+    add_audio_flags(s_inspect)
     s_inspect.add_argument("--json", action="store_true")
     s_inspect.set_defaults(func=_cmd_inspect)
 
@@ -292,26 +410,30 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--no-coda", dest="coda", action="store_false")
 
     s_plan = sub.add_parser("plan", help="Generate an editable ArrangementSpec JSON plan.")
-    s_plan.add_argument("input", help="Lead sheet (.json, .mid, .musicxml, .mxl)")
+    s_plan.add_argument("input", help="Lead sheet (.json, .mid, .musicxml, .mxl), audio file, or URL")
     add_plan_flags(s_plan)
+    add_audio_flags(s_plan)
     s_plan.add_argument("-o", "--output", help="Write spec JSON to file")
     s_plan.set_defaults(func=_cmd_plan)
 
     s_build = sub.add_parser("build", help="Realize an ArrangementSpec JSON into MusicXML + MIDI.")
-    s_build.add_argument("input", help="Lead sheet (.json, .mid, .musicxml, .mxl)")
+    s_build.add_argument("input", help="Lead sheet (.json, .mid, .musicxml, .mxl), audio file, or URL")
     s_build.add_argument("--spec", required=True, help="Path to ArrangementSpec JSON")
     s_build.add_argument("-o", "--output", required=True, help="Output .musicxml or .mxl path")
     s_build.add_argument("--midi", default=None, help="Optional output .mid path")
     s_build.add_argument("--render", default=None, help="Comma-separated MuseScore outputs e.g. mscz,pdf,mp3")
     s_build.add_argument("--include-chords", action="store_true")
+    add_audio_flags(s_build)
     s_build.add_argument("--json", action="store_true")
     s_build.set_defaults(func=_cmd_build)
 
-    s_arr = sub.add_parser("arrange", help="One-shot plan, build, validate, and export MusicXML + MIDI.")
-    s_arr.add_argument("input", help="Lead sheet (.json, .mid, .musicxml, .mxl)")
+    s_arr = sub.add_parser("arrange", help="One-shot ingest/plan/build/validate and export MusicXML + MIDI.")
+    s_arr.add_argument("input", help="Lead sheet (.json, .mid, .musicxml, .mxl), audio file, or URL")
     add_plan_flags(s_arr)
+    add_audio_flags(s_arr)
     s_arr.add_argument("-o", "--output", required=True, help="Output .musicxml or .mxl path")
     s_arr.add_argument("--midi", default=None, help="Optional output .mid path")
+    s_arr.add_argument("--save-leadsheet", default=None, help="Save extracted LeadSheet JSON (recommended for audio)")
     s_arr.add_argument("--save-spec", default=None, help="Save the generated ArrangementSpec JSON")
     s_arr.add_argument("--render", default=None, help="Comma-separated MuseScore outputs e.g. mscz,pdf,mp3")
     s_arr.add_argument("--include-chords", action="store_true")
@@ -322,10 +444,11 @@ def build_parser() -> argparse.ArgumentParser:
     s_arr.set_defaults(func=_cmd_arrange)
 
     s_val = sub.add_parser("validate", help="Run the playability & theory critic on an arrangement.")
-    s_val.add_argument("input", help="Lead sheet (.json, .mid, .musicxml, .mxl)")
+    s_val.add_argument("input", help="Lead sheet (.json, .mid, .musicxml, .mxl), audio file, or URL")
     s_val.add_argument("--spec", default=None, help="ArrangementSpec JSON to evaluate")
     s_val.add_argument("--style", default="chopin-ballade-1")
     s_val.add_argument("--max-span", type=int, default=12)
+    add_audio_flags(s_val)
     s_val.add_argument("--json", action="store_true")
     s_val.set_defaults(func=_cmd_validate)
 
