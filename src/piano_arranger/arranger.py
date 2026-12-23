@@ -445,8 +445,8 @@ def _generate_lh_pattern(
     mq = ts.measure_quarters
     sorted_chords = sorted(chords, key=lambda c: c.offset) if chords else [ChordEvent(symbol="C", offset=0.0)]
 
-    # Cap LH top pitch below RH melody so hands never collide awkwardly
-    lh_ceiling = max(56, min(68, rh_min_pitch - 3))
+    # Cap LH top pitch below RH melody while preserving at least C3..C4 (48..60) for non-muddy chords
+    lh_ceiling = max(60, min(68, rh_min_pitch - 2))
     events: List[PianoEvent] = []
     last_voicing = prev_voicing
 
@@ -472,10 +472,36 @@ def _generate_lh_pattern(
 
         if texture == "chopin_waltz_lh":
             # Signature Ballade No. 1 / Nocturne rocking pulse:
-            # In 6/4 -> [bass, chord, chord | bass/5th, chord, chord]
+            # In 6/8 -> [bass, chord, chord | 5th-bass, chord, chord] in eighth notes (0.5 each)
+            # In 6/4 -> [bass, chord, chord | 5th-bass, chord, chord] in quarter notes (1.0 each)
             # In 3/4 -> [bass, chord, chord]
             # In 4/4 -> [bass, chord, 5th-bass, chord]
-            if ts.beats == 6 and ts.beat_type == 4 and seg_dur >= 5.5:
+            if ts.beats == 6 and ts.beat_type == 8:
+                fifth_bass = choose_bass_pitch((parsed.root_pc + 7) % 12, low=36, high=48)
+                if seg_dur >= 2.8:
+                    pattern = [
+                        ((bass,), 0.0, 0.5, 70),
+                        (mid_voicing, 0.5, 0.5, 56),
+                        (mid_voicing, 1.0, 0.5, 52),
+                        ((fifth_bass,), 1.5, 0.5, 66),
+                        (mid_voicing, 2.0, 0.5, 56),
+                        (mid_voicing, 2.5, 0.5, 52),
+                    ]
+                    for pitches, off, dur, vel in pattern:
+                        events.append(PianoEvent(pitches=pitches, offset=round(seg_start + off, 4), duration=dur, velocity=vel, voice=2))
+                elif seg_dur >= 1.4:
+                    pattern = [
+                        ((bass,), 0.0, 0.5, 70),
+                        (mid_voicing, 0.5, 0.5, 56),
+                        (mid_voicing, 1.0, 0.5, 52),
+                    ]
+                    for pitches, off, dur, vel in pattern:
+                        events.append(PianoEvent(pitches=pitches, offset=round(seg_start + off, 4), duration=dur, velocity=vel, voice=2))
+                else:
+                    half = seg_dur / 2.0
+                    events.append(PianoEvent(pitches=(bass,), offset=seg_start, duration=half, velocity=70, voice=2))
+                    events.append(PianoEvent(pitches=mid_voicing, offset=round(seg_start + half, 4), duration=seg_dur - half, velocity=56, voice=2))
+            elif ts.beats == 6 and ts.beat_type == 4 and seg_dur >= 5.5:
                 fifth_bass = choose_bass_pitch((parsed.root_pc + 7) % 12, low=36, high=48)
                 pattern = [
                     ((bass,), 0.0, 1.0, 70),
@@ -505,7 +531,7 @@ def _generate_lh_pattern(
                 events.append(PianoEvent(pitches=mid_voicing, offset=seg_start + half, duration=seg_dur - half, velocity=56, voice=2))
 
         elif texture == "nocturne_arpeggio":
-            # Flowing liquid Chopin arpeggio: bass -> 5th -> 8ve -> 10th -> 5th -> 3rd (eighth notes)
+            # Flowing liquid Chopin arpeggio: bass -> 5th -> 8ve -> 10th -> 8ve -> 5th (eighth notes)
             fifth = bass + ((parsed.root_pc + 7 - bass) % 12 or 7)
             octave = bass + 12
             third_iv = 3 if "m" in parsed.quality and "maj" not in parsed.quality else 4
@@ -513,7 +539,7 @@ def _generate_lh_pattern(
             if tenth > lh_ceiling:
                 tenth -= 12
             arp_cycle = [bass, fifth, octave, tenth, octave, fifth]
-            n_notes = max(2, int(round(seg_dur * 2)))  # eighth-note wave
+            n_notes = max(2, int(round(seg_dur * 2)))  # eighth-note wave (6 per 6/8 bar, 3 per half bar)
             step = seg_dur / n_notes
             for i in range(n_notes):
                 p = arp_cycle[i % len(arp_cycle)]
@@ -531,40 +557,90 @@ def _generate_lh_pattern(
                 )
 
         elif texture == "agitato_surge":
-            # Surging dramatic Romantic wave: octave/root anchor -> rushing broken chord eighth-notes
+            # Surging dramatic Romantic wave: octave/root anchor -> rushing arch broken chord
             fifth = bass + 7
             octave = bass + 12
-            chord_tones = sorted(set([fifth, octave] + list(mid_voicing)))
-            wave = [bass] + chord_tones + list(reversed(chord_tones[:-1]))
-            n_notes = max(4, int(round(seg_dur * 2)))
-            step = seg_dur / n_notes
-            for i in range(n_notes):
-                p = wave[i % len(wave)]
-                pitches = (bass, bass + 12) if i == 0 else (p,)
-                vel = 86 if i == 0 else 72 + (i % 2) * 6
-                events.append(
-                    PianoEvent(
-                        pitches=pitches,
-                        offset=round(seg_start + i * step, 4),
-                        duration=step,
-                        velocity=vel,
-                        voice=2,
-                        articulations=("accent",) if i == 0 else (),
+            if ts.beats == 6 and ts.beat_type == 8:
+                # True Chopin 6-sixteenth arch contour per dotted-quarter beat:
+                # climbs to peak on note 3 and descends back to 5th on note 5 so beat 4 needs no huge leap!
+                third_iv = 3 if "m" in parsed.quality and "maj" not in parsed.quality else 4
+                arch_top = min(lh_ceiling, octave + third_iv)
+                arch6 = [bass, fifth, octave, arch_top, octave, fifth]
+                n_notes = max(6, int(round(seg_dur * 4)))  # 6 sixteenths per dotted-quarter
+                step = seg_dur / n_notes
+                for i in range(n_notes):
+                    p = arch6[i % 6]
+                    is_strong = (i % 6) == 0
+                    pitches = (bass, bass + 12) if is_strong else (p,)
+                    vel = 86 if is_strong else 72 + (i % 3) * 4
+                    events.append(
+                        PianoEvent(
+                            pitches=pitches,
+                            offset=round(seg_start + i * step, 4),
+                            duration=step,
+                            velocity=vel,
+                            voice=2,
+                            articulations=("accent",) if is_strong else (),
+                        )
                     )
-                )
+            else:
+                chord_tones = sorted(set([fifth, octave] + list(mid_voicing)))
+                wave = [bass] + chord_tones + list(reversed(chord_tones[:-1]))
+                n_notes = max(4, int(round(seg_dur * 2)))
+                step = seg_dur / n_notes
+                for i in range(n_notes):
+                    p = wave[i % len(wave)]
+                    pitches = (bass, bass + 12) if i == 0 else (p,)
+                    vel = 86 if i == 0 else 72 + (i % 2) * 6
+                    events.append(
+                        PianoEvent(
+                            pitches=pitches,
+                            offset=round(seg_start + i * step, 4),
+                            duration=step,
+                            velocity=vel,
+                            voice=2,
+                            articulations=("accent",) if i == 0 else (),
+                        )
+                    )
 
         elif texture == "chordal_climax":
             # Heroic fortissimo Chopin texture: resonant bass octaves leaping to rich mid chords
-            beats_in_seg = max(2, int(round(seg_dur)))
-            b_dur = seg_dur / beats_in_seg
-            for b in range(beats_in_seg):
-                off = round(seg_start + b * b_dur, 4)
-                if b % 2 == 0:
-                    # Resonant octave on strong beats (never muddy!)
-                    bass_oct = (bass, bass + 12) if b == 0 else (choose_bass_pitch((parsed.root_pc + 7) % 12, low=34, high=46), choose_bass_pitch((parsed.root_pc + 7) % 12, low=34, high=46) + 12)
-                    events.append(PianoEvent(pitches=bass_oct, offset=off, duration=b_dur, velocity=96, voice=2, articulations=("accent",) if b == 0 else ()))
+            if ts.beats == 6 and ts.beat_type == 8:
+                alt_bass = choose_bass_pitch((parsed.root_pc + 7) % 12, low=34, high=46)
+                if seg_dur >= 2.8:
+                    pattern = [
+                        ((bass, bass + 12), 0.0, 0.5, 98, ("accent",)),
+                        (mid_voicing, 0.5, 0.5, 86, ()),
+                        (mid_voicing, 1.0, 0.5, 84, ()),
+                        ((alt_bass, alt_bass + 12), 1.5, 0.5, 94, ("accent",)),
+                        (mid_voicing, 2.0, 0.5, 86, ()),
+                        (mid_voicing, 2.5, 0.5, 84, ()),
+                    ]
+                    for pitches, off, dur, vel, arts in pattern:
+                        events.append(PianoEvent(pitches=pitches, offset=round(seg_start + off, 4), duration=dur, velocity=vel, voice=2, articulations=arts))
+                elif seg_dur >= 1.4:
+                    pattern = [
+                        ((bass, bass + 12), 0.0, 0.5, 98, ("accent",)),
+                        (mid_voicing, 0.5, 0.5, 86, ()),
+                        (mid_voicing, 1.0, 0.5, 84, ()),
+                    ]
+                    for pitches, off, dur, vel, arts in pattern:
+                        events.append(PianoEvent(pitches=pitches, offset=round(seg_start + off, 4), duration=dur, velocity=vel, voice=2, articulations=arts))
                 else:
-                    events.append(PianoEvent(pitches=mid_voicing, offset=off, duration=b_dur, velocity=86, voice=2))
+                    half = seg_dur / 2.0
+                    events.append(PianoEvent(pitches=(bass, bass + 12), offset=seg_start, duration=half, velocity=96, voice=2, articulations=("accent",)))
+                    events.append(PianoEvent(pitches=mid_voicing, offset=round(seg_start + half, 4), duration=seg_dur - half, velocity=86, voice=2))
+            else:
+                beats_in_seg = max(2, int(round(seg_dur)))
+                b_dur = seg_dur / beats_in_seg
+                for b in range(beats_in_seg):
+                    off = round(seg_start + b * b_dur, 4)
+                    if b % 2 == 0:
+                        # Resonant octave on strong beats (never muddy!)
+                        bass_oct = (bass, bass + 12) if b == 0 else (choose_bass_pitch((parsed.root_pc + 7) % 12, low=34, high=46), choose_bass_pitch((parsed.root_pc + 7) % 12, low=34, high=46) + 12)
+                        events.append(PianoEvent(pitches=bass_oct, offset=off, duration=b_dur, velocity=96, voice=2, articulations=("accent",) if b == 0 else ()))
+                    else:
+                        events.append(PianoEvent(pitches=mid_voicing, offset=off, duration=b_dur, velocity=86, voice=2))
 
         else:
             # Clean resonant bass + mid chord default
@@ -612,7 +688,12 @@ def _realize_rh_melody(
         top_p = max(55, min(96, n.pitch + 12 * octave_shift))
         chord = active_chord(off)
         chord_pcs = set(chord.pitch_classes)
-        is_strong_beat = abs(off % 1.0) < 0.05 and dur >= 0.75
+        is_compound_68 = abs(measure_q - 3.0) < 1e-3
+        is_strong_beat = (
+            (abs(off % 1.5) < 0.05 and dur >= 0.5)
+            if is_compound_68
+            else (abs(off % 1.0) < 0.05 and dur >= 0.75)
+        )
         is_first = idx == 0
         is_last = idx == len(melody) - 1
 

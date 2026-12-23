@@ -28,7 +28,7 @@ class TestArrangerCriticAndCLI(unittest.TestCase):
         self.lead = LeadSheet.from_dict(data)
 
     def test_chopin_ballade_arrangement_passes_critic(self) -> None:
-        for meter in ("4/4", "6/4"):
+        for meter in ("4/4", "6/8", "6/4"):
             plan = create_arrangement_plan(self.lead, style_id="chopin-ballade-1", target_meter=meter)
             score = realize_arrangement(self.lead, ArrangementSpec(plan=plan))
             report = critique_score(score)

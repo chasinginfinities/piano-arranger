@@ -12,7 +12,7 @@ Built with **zero required core dependencies** (pure Python 3.9+ stdlib), design
 * **Symbolic Ingestion:** Reads Standard MIDI Files (`.mid` Type 0/1 with Krumhansl-Schmuckler key estimation, skyline melody extraction, and sustained-note chord inference), MusicXML (`.musicxml` / `.mxl`), and canonical Lead Sheet `.json`.
 * **Style-Guided Arranger:** Ships with idiomatic Romantic style profiles—anchored by **Chopin Ballade No. 1 (Op. 23)** (`chopin-ballade-1`), **Chopin Nocturne** (`chopin-nocturne`), and **Modern Romantic** (`romantic-cinematic`):
   * Optional 2-bar *Largo* Neapolitan (`bII6 -> V7 -> i`) recitative intro & *Presto con fuoco* coda
-  * Meter recasting (e.g., transforming `4/4` into Chopin's rocking `6/4` barcarolle pulse)
+  * Native compound meter support (`6/8` & `6/4` barcarolle/waltz pulses, plus `4/4` & `3/4`)
   * Evolving LH textures (`chopin_waltz_lh`, `nocturne_arpeggio`, `agitato_surge`, `chordal_climax`) and RH voicing styles (`bel_canto`, `sixth_harmony`, `chord_voicing`, `octaves`)
   * Bar-level `measure_overrides` with a compact note DSL (`"G4:1.5, Bb4:0.5, [D5+G5]:2.0"`)
 * **Deterministic Playability & Theory Critic:** Audits every measure for exact beat math, hand-span limits (≤ 10th), muddy low-register intervals below C3, fast leaps, hand crossings, and harmonic clashes.
@@ -22,7 +22,7 @@ Built with **zero required core dependencies** (pure Python 3.9+ stdlib), design
 * **Zero-Dependency Local Audio Decoding (macOS):** Uses built-in `/usr/bin/afconvert` (or `ffmpeg`) to decode `.mp3`, `.m4a`, `.aac`, `.flac`, `.aiff`, and `.wav` into mono PCM WAV.
 * **Pure-Python Musical DSP Analyzer:** Built-in radix-2 FFT, onset-autocorrelation tempo & beat-phase tracking, harmonic-summation chroma + bass analysis, Krumhansl-Schmuckler key detection, measure/half-measure chord detection, and skyline melody quantization (`--start` / `--duration` clip slicing supported).
 * **YouTube & Spotify Track Links:**
-  * YouTube URLs download cleanly via optional `yt-dlp` (works without `ffmpeg` on macOS by fetching `m4a` + decoding with `afconvert`).
+  * YouTube URLs download cleanly via `yt-dlp` (with auto-detected `deno` JS runtime for YouTube EJS; fetches `m4a` on macOS so `ffmpeg` isn't required).
   * Spotify track URLs (`open.spotify.com/track/...`, `spotify:track:...`) resolve DRM-safely via Spotify's public oEmbed endpoint to match track title/artist via YouTube search.
 * **Automatic Neural MIR Upgrades:** When optional `demucs` (vocal/bass/harmonic stem separation) or `basic-pitch` (neural polyphonic transcription) are installed, the ingestion pipeline upgrades automatically while keeping pure-Python DSP as an always-available fallback.
 

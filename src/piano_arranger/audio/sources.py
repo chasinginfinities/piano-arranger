@@ -73,6 +73,13 @@ def find_yt_dlp() -> Optional[List[str]]:
     exe = shutil.which("yt-dlp")
     if exe:
         return [exe]
+    for candidate in (
+        Path.home() / ".local" / "bin" / "yt-dlp",
+        Path("/opt/homebrew/bin/yt-dlp"),
+        Path("/usr/local/bin/yt-dlp"),
+    ):
+        if candidate.is_file():
+            return [str(candidate)]
     try:
         proc = subprocess.run(
             [sys.executable, "-m", "yt_dlp", "--version"],
@@ -92,8 +99,33 @@ def find_afconvert() -> Optional[str]:
     return shutil.which("afconvert")
 
 
+def find_deno() -> Optional[str]:
+    exe = shutil.which("deno")
+    if exe:
+        return exe
+    for candidate in (
+        Path.home() / ".local" / "bin" / "deno",
+        Path.home() / ".deno" / "bin" / "deno",
+        Path("/opt/homebrew/bin/deno"),
+        Path("/usr/local/bin/deno"),
+    ):
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
 def find_ffmpeg() -> Optional[str]:
-    return shutil.which("ffmpeg")
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    for candidate in (
+        Path.home() / ".local" / "bin" / "ffmpeg",
+        Path("/opt/homebrew/bin/ffmpeg"),
+        Path("/usr/local/bin/ffmpeg"),
+    ):
+        if candidate.is_file():
+            return str(candidate)
+    return None
 
 
 def normalize_spotify_url(source: str) -> str:
@@ -153,6 +185,9 @@ def download_youtube_audio(
         "-o",
         out_tpl,
     ]
+    deno = find_deno()
+    if deno:
+        cmd.extend(["--js-runtimes", f"deno:{deno}"])
     if has_ffmpeg:
         cmd.extend(["-x", "--audio-format", "wav"])
     else:
