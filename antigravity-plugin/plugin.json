@@ -1,11 +1,11 @@
 {
   "name": "piano-arranger",
   "displayName": "Piano Arranger",
-  "version": "0.2.0",
-  "description": "Arrange YouTube links, Spotify tracks, MP3/M4A/WAV audio, MIDI, and MusicXML into playable solo piano scores (e.g. Chopin Ballade No. 1 style) with MuseScore 4 export and playability critique.",
+  "version": "0.3.0",
+  "description": "Modular solo piano arranging toolkit & progressive-disclosure style skills (YouTube/Spotify/MP3/MIDI -> full-length playable MuseScore 4 scores across classical and jazz styles).",
   "suggestedPrompts": [
-    "Arrange this YouTube or MP3 song for solo piano similar to Chopin Ballade No. 1",
-    "Extract a lead sheet from this audio file and propose a Romantic piano plan before writing notes",
-    "Make bars 9-16 stormier with wider left-hand arpeggios and validate hand playability"
+    "Arrange this YouTube or MP3 song for solo piano in Chopin Waltz / Nocturne style",
+    "Extract a full-length lead sheet from this track, cross-check its chords, and plan an arrangement",
+    "Refine bars 19-34 with richer accompaniment and verify playability and duration pacing"
   ]
 }

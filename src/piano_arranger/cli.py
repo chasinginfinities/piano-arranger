@@ -67,6 +67,7 @@ def _cmd_styles(args: argparse.Namespace) -> int:
             {
                 "id": s.id,
                 "name": s.name,
+                "school": s.school,
                 "reference_work": s.reference_work,
                 "description": s.description,
                 "preferred_meter": list(s.preferred_meter) if s.preferred_meter else None,
@@ -79,7 +80,7 @@ def _cmd_styles(args: argparse.Namespace) -> int:
         return 0
 
     for s in styles:
-        print(f"- {s.id}: {s.name}")
+        print(f"- {s.id} [{s.school}]: {s.name}")
         print(f"  Ref: {s.reference_work}")
         print(f"  {s.description}")
     return 0
@@ -212,9 +213,10 @@ def _export_and_report(
     render_exts: List[str],
     include_chords: bool,
     json_out: bool,
+    expected_duration_sec: Optional[float] = None,
 ) -> int:
     score = realize_arrangement(lead, spec)
-    report = critique_score(score)
+    report = critique_score(score, expected_duration_sec=expected_duration_sec)
 
     write_musicxml(score, output_musicxml, include_chord_symbols=include_chords)
     actual_midi = midi_path or output_musicxml.with_suffix(".mid")
@@ -272,6 +274,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
         render_exts=render_exts,
         include_chords=args.include_chords,
         json_out=args.json,
+        expected_duration_sec=getattr(args, "expected_duration", None),
     )
 
 
@@ -320,6 +323,7 @@ def _cmd_arrange(args: argparse.Namespace) -> int:
         render_exts=render_exts,
         include_chords=args.include_chords,
         json_out=args.json,
+        expected_duration_sec=getattr(args, "expected_duration", None),
     )
 
 
@@ -423,6 +427,7 @@ def build_parser() -> argparse.ArgumentParser:
     s_build.add_argument("--midi", default=None, help="Optional output .mid path")
     s_build.add_argument("--render", default=None, help="Comma-separated MuseScore outputs e.g. mscz,pdf,mp3")
     s_build.add_argument("--include-chords", action="store_true")
+    s_build.add_argument("--expected-duration", type=float, default=None, help="Expected source song duration (seconds) for pacing audit")
     add_audio_flags(s_build)
     s_build.add_argument("--json", action="store_true")
     s_build.set_defaults(func=_cmd_build)

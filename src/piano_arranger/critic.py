@@ -157,20 +157,23 @@ def _check_hand_events(
 def critique_score(
     score: ArrangedScore,
     max_hand_span: int = 12,
+    expected_duration_sec: Optional[float] = None,
 ) -> CritiqueReport:
-    """Run deterministic playability, engraving, and musical-arc checks on an ArrangedScore."""
+    """Run deterministic playability, engraving, pacing/duration, and musical-arc checks."""
     issues: List[CritiqueIssue] = []
     cur_tempo = score.tempo_bpm
 
     max_rh_span = 0
     max_lh_span = 0
     total_notes = 0
+    total_duration_sec = 0.0
     textures = set()
     dynamics_seen: List[str] = []
 
     for m in score.measures:
         if m.tempo_bpm is not None:
             cur_tempo = m.tempo_bpm
+        total_duration_sec += m.time_signature.measure_quarters * (60.0 / max(30.0, cur_tempo))
         if m.texture:
             textures.add(m.texture)
         if m.dynamics:
@@ -259,6 +262,33 @@ def critique_score(
             )
         )
 
+    if expected_duration_sec is not None and expected_duration_sec > 10.0:
+        ratio = total_duration_sec / expected_duration_sec
+        if ratio < 0.70 or ratio > 1.35:
+            issues.append(
+                CritiqueIssue(
+                    severity="warning",
+                    code="PACING_DURATION_MISMATCH",
+                    measure=0,
+                    hand="BOTH",
+                    message=(
+                        f"Estimated score duration ({total_duration_sec:.1f}s) differs strongly from "
+                        f"source duration ({expected_duration_sec:.1f}s, ratio {ratio:.2f}x)."
+                    ),
+                    suggestion=(
+                        "Verify the true meter (e.g. 3/4 waltz vs 6/8), harmonic rhythm (bars per chord), "
+                        "and full song form so sections are neither compressed nor truncated."
+                    ),
+                )
+            )
+
+    mins = int(total_duration_sec // 60)
+    secs = int(round(total_duration_sec % 60))
+    if secs == 60:
+        mins += 1
+        secs = 0
+    mmss = f"{mins}:{secs:02d}"
+
     errors = sum(1 for i in issues if i.severity == "error")
     warnings = sum(1 for i in issues if i.severity == "warning")
     infos = sum(1 for i in issues if i.severity == "info")
@@ -267,7 +297,8 @@ def critique_score(
     passed = errors == 0
     summary = (
         f"{'PASS' if passed else 'FAIL'} (score {quality}/100): "
-        f"{errors} error(s), {warnings} warning(s), {infos} info across {len(score.measures)} measures."
+        f"{errors} error(s), {warnings} warning(s), {infos} info across "
+        f"{len(score.measures)} measures (~{mmss})."
     )
 
     return CritiqueReport(
@@ -278,6 +309,8 @@ def critique_score(
         stats={
             "measures": len(score.measures),
             "total_notes": total_notes,
+            "estimated_duration_sec": round(total_duration_sec, 1),
+            "estimated_duration_mmss": mmss,
             "max_rh_span_semitones": max_rh_span,
             "max_lh_span_semitones": max_lh_span,
             "distinct_textures": sorted(textures),

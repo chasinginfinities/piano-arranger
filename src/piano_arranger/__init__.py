@@ -1,6 +1,6 @@
 """Solo piano arranging toolkit with MuseScore-compatible MusicXML output."""
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 from .models import (
     ArrangedMeasure,

@@ -7,6 +7,7 @@ from . import StyleProfile
 CHOPIN_BALLADE_1 = StyleProfile(
     id="chopin-ballade-1",
     name="Chopin Ballade No. 1 (Op. 23)",
+    school="romantic-school",
     reference_work="Frédéric Chopin — Ballade No. 1 in G minor, Op. 23",
     description=(
         "Dramatic narrative Romantic solo piano style: solemn Neapolitan recitative opening, "
@@ -91,6 +92,7 @@ CHOPIN_BALLADE_1 = StyleProfile(
 CHOPIN_NOCTURNE = StyleProfile(
     id="chopin-nocturne",
     name="Chopin Nocturne (Op. 9 / Op. 27)",
+    school="romantic-school",
     reference_work="Frédéric Chopin — Nocturnes, Op. 9 No. 2 & Op. 27 No. 2",
     description=(
         "Intimate, singing bel canto night-piece: delicate LH bass-chord-chord waltz or liquid "
@@ -155,6 +157,7 @@ CHOPIN_NOCTURNE = StyleProfile(
 ROMANTIC_CINEMATIC = StyleProfile(
     id="romantic-cinematic",
     name="Modern Romantic Solo Piano",
+    school="romantic-school",
     reference_work="Contemporary solo piano ballad / cinematic Romantic style",
     description=(
         "Lush, playable modern solo piano arrangement preserving the source song's meter with "

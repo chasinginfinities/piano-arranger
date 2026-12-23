@@ -28,7 +28,7 @@ class TestArrangerCriticAndCLI(unittest.TestCase):
         self.lead = LeadSheet.from_dict(data)
 
     def test_chopin_ballade_arrangement_passes_critic(self) -> None:
-        for meter in ("4/4", "6/8", "6/4"):
+        for meter in ("4/4", "6/8", "6/4", "3/4"):
             plan = create_arrangement_plan(self.lead, style_id="chopin-ballade-1", target_meter=meter)
             score = realize_arrangement(self.lead, ArrangementSpec(plan=plan))
             report = critique_score(score)
@@ -37,6 +37,25 @@ class TestArrangerCriticAndCLI(unittest.TestCase):
             self.assertLessEqual(report.stats["max_rh_span_semitones"], 12)
             self.assertLessEqual(report.stats["max_lh_span_semitones"], 12)
             self.assertGreaterEqual(len(report.stats["distinct_textures"]), 4)
+            self.assertGreater(report.stats["estimated_duration_sec"], 10.0)
+
+    def test_multi_style_presets_and_duration_critic(self) -> None:
+        for style_id in ("chopin-waltz", "ravel-impressionist", "bill-evans-jazz", "rachmaninoff-romantic"):
+            plan = create_arrangement_plan(self.lead, style_id=style_id, target_meter="3/4")
+            score = realize_arrangement(self.lead, ArrangementSpec(plan=plan))
+            report = critique_score(score)
+            self.assertTrue(report.passed, f"{style_id} failed: {report.summary} {report.issues}")
+            self.assertGreaterEqual(report.score, 90.0)
+
+        # Verify pacing/duration audit flags compressed arrangements cleanly
+        plan_waltz = create_arrangement_plan(self.lead, style_id="chopin-waltz", target_meter="3/4")
+        score_waltz = realize_arrangement(self.lead, ArrangementSpec(plan=plan_waltz))
+        rep_mismatch = critique_score(score_waltz, expected_duration_sec=170.0)
+        codes = {i.code for i in rep_mismatch.issues}
+        self.assertIn("PACING_DURATION_MISMATCH", codes)
+
+        rep_ok = critique_score(score_waltz, expected_duration_sec=rep_mismatch.stats["estimated_duration_sec"])
+        self.assertNotIn("PACING_DURATION_MISMATCH", {i.code for i in rep_ok.issues})
 
     def test_compact_note_dsl_and_custom_measure_override(self) -> None:
         events = parse_note_dsl("G4:1.5, Bb4:0.5, [D5+G5]:2.0, [D5,F#5,A5]:1.0, R:1.0")

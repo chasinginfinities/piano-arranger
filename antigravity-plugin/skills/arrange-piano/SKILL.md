@@ -1,134 +1,104 @@
 ---
 name: arrange-piano
 description: >-
-  Arrange songs (YouTube URLs, Spotify links, MP3/M4A/WAV audio, MIDI,
-  MusicXML, or JSON lead sheets) into playable solo piano scores compatible
-  with MuseScore 4, including classical style transformations such as Chopin
-  Ballade No. 1, automated playability critique, and iterative bar-level
-  refinement using the local piano-arranger toolkit.
+  Core style-agnostic workflow for arranging songs (YouTube URLs, Spotify links,
+  MP3/M4A/WAV audio, MIDI, MusicXML, or JSON lead sheets) into full-length,
+  playable MuseScore 4 solo piano scores. Handles audio/MIDI ingestion, meter
+  and duration fidelity checks, chord cross-checking, progressive-disclosure
+  style skill routing, playability critique, and MuseScore rendering.
 ---
 
-# Solo Piano Arranger Workflow (Antigravity-Native)
+# Solo Piano Arranger — Core Workflow (Style-Agnostic)
 
-Use this skill whenever the user wants to arrange a song (audio, YouTube,
-Spotify, MIDI, or MusicXML) for solo piano, apply a composer/piece style (such
-as *Chopin Ballade No. 1*), iterate on specific measures, validate pianist
+Use this skill as the conductor whenever the user wants to arrange a song for
+solo piano, inspect an audio/MIDI source, refine bars, validate pianist
 playability, or export MuseScore 4 files.
 
-This workflow runs **directly on Antigravity's own agent & quota** — no
-separate `GEMINI_API_KEY` is needed. You act as the musical arranger and call
-the deterministic `piano_arranger` Python toolkit to ingest audio, inspect
-inputs, compile MusicXML/MIDI, validate playability, and render via MuseScore 4.
+This workflow runs **directly inside Antigravity using your Antigravity quota**
+— no separate `GEMINI_API_KEY` is needed.
 
-## Locating the Toolkit
-
-Run commands using the `piano-arranger` repository at
-`/Users/raymond/.gemini/antigravity/scratch/piano-arranger`:
+## Toolkit Command Prefix
 
 ```bash
 PYTHONPATH=/Users/raymond/.gemini/antigravity/scratch/piano-arranger/src python3 -m piano_arranger <subcommand>
 ```
 
-If installed in a virtualenv (`pip install -e .`), you can call `piano-arranger` directly.
+---
 
-## Step 0 (For Audio / YouTube / Spotify Inputs): Ingest to LeadSheet
+## Step 1: Source Fidelity First (Never Compress or Truncate!)
 
-First check available audio tools (`afconvert`, `ffmpeg`, `yt-dlp`, `demucs`, `basic-pitch`):
+Before picking a single piano texture, lock down the **real musical facts** of
+the source song:
 
-```bash
-PYTHONPATH=/Users/raymond/.gemini/antigravity/scratch/piano-arranger/src python3 -m piano_arranger audio-status
-```
+1. **Acquire & Ingest:**
+   - Check tools (`audio-status`) and ingest audio/URLs (`ingest <source> -o work/leadsheet.json`) or inspect MIDI/MusicXML (`inspect <file>`).
+   - **Listen to the actual audio** (via `read_file` on the downloaded `.m4a`/`.wav`/`.mp3`) whenever working from audio/YouTube so you hear the true phrasing, dynamics, sections, and meter rather than trusting raw DSP blindly.
+2. **Cross-Check Harmony Online:**
+   - When the song is a known track, run targeted `search_web` queries for published chord charts/tabs to cross-check verse, pre-chorus, chorus, bridge, and outro harmonies (especially modal mixture, diminished passing chords, and secondary dominants!).
+3. **Verify True Meter & Duration Math (Critical Guardrail!):**
+   - Determine the song's natural meter (`3/4` waltz, `4/4`, `6/8`, `12/8`, etc.) — **do NOT force a foreign meter onto a song unless the user explicitly asks to recast it.**
+   - Check the pacing formula against the actual recording length:
+     $$\text{bars} \approx \frac{\text{recording\_seconds}}{\text{measure\_quarters} \times (60 / \text{bpm})}$$
+   - Example: A 2m51s (171s) `3/4` waltz at ~103 BPM (`1.75s/bar`) is roughly **90–100 bars** (where most harmonies breathe across 1–2 full bars), NOT 35–40 compressed bars!
+   - Map **every section** of the original form (Intro, Verse 1, Pre-Chorus, Chorus 1, Verse 2/Chorus 1b, Bridge, Final Climax Chorus, Epilogue, Instrumental Outro) unless the user asks for an abridged excerpt.
 
-Then ingest the audio file or URL into a reusable symbolic LeadSheet JSON (and
-optional extracted MIDI) so subsequent arrangement iterations are instant:
+---
 
-```bash
-PYTHONPATH=/Users/raymond/.gemini/antigravity/scratch/piano-arranger/src python3 -m piano_arranger ingest <audio_or_url> \
-  -o work/leadsheet.json \
-  --save-midi work/extracted.mid \
-  --start 0 --duration 45
-```
+## Step 2: Route to a Style Skill (Progressive Disclosure)
 
-- Local `.mp3`, `.m4a`, `.aac`, `.flac`, `.wav`, `.aiff` work out of the box on macOS via `afconvert` + the built-in pure-Python DSP analyzer.
-- YouTube URLs and Spotify track URLs (resolved DRM-safely via Spotify oEmbed + YouTube audio match) require `yt-dlp`.
-- For dense full-band mixes, Demucs stem separation and Basic Pitch neural transcription are used automatically when installed.
-- Always inspect `work/leadsheet.json` and, if needed, clean up any obvious audio-extraction hiccups (e.g., pass `--tempo`, `--source-key`, or fix a stray chord/melody note in `work/leadsheet.json`) before arranging!
+Do **not** hardcode one composer's habits into every arrangement. Load **only**
+the relevant School and/or Composer skill for the user's request:
 
-## Step 1: Inspect the Musical Input
+| Requested Style / Aesthetic | Load Skill(s) |
+| :--- | :--- |
+| General 19th-c. European Romantic | `style-romantic-school` |
+| Chopin (Waltz, Nocturne, Ballade, etc.) | `style-chopin` *(then read only the matching `references/*.md`)* |
+| Adding a new school or composer (Ravel, Bill Evans, Rachmaninoff, Cool Jazz, Russian Romantic, etc.) | Read [references/adding-styles.md](references/adding-styles.md) |
 
-Inspect the `.json`, `.mid`, `.musicxml`, `.mxl`, or audio source and check available styles:
+Run `styles --json` to see all built-in Python presets and texture IDs.
 
-```bash
-PYTHONPATH=/Users/raymond/.gemini/antigravity/scratch/piano-arranger/src python3 -m piano_arranger inspect work/leadsheet.json --json
-PYTHONPATH=/Users/raymond/.gemini/antigravity/scratch/piano-arranger/src python3 -m piano_arranger styles --json
-```
+---
 
-Identify:
-- Key, mode, meter, tempo, total measures, and melodic range
-- Section boundaries (Intro / Verse / Chorus / Bridge / Climax)
-- Harmonic cadence points where Romantic colors (Neapolitan `bII6`, secondary
-  dominants, chromatic mediants, pedal points) fit naturally
+## Step 3: Author the Curated Lead Sheet & `ArrangementSpec`
 
-## Step 2: Draft an Arrangement Plan (Spec JSON)
+1. Save a clean, full-form `work/<song>_leadsheet.json` with accurate key, true meter, tempo, section labels, verified chords, and faithful melody pitches/rhythms.
+2. Create `work/<song>_spec.json` combining:
+   - `plan.sections`: section-by-section texture, `rh_style`, dynamics, expression, `tempo_scale` (rubato!), and pedaling.
+   - Available LH textures: `waltz_3_4`, `waltz_lyrical_arp`, `nocturne_arpeggio`, `sustained_pad`, `chopin_waltz_lh`, `agitato_surge`, `chordal_climax`, `jazz_waltz_comp`, `jazz_rootless_comp`, `impressionist_shimmer`, `rachmaninoff_surge`.
+   - Available RH styles: `solo_melody`, `bel_canto`, `sixth_harmony`, `chord_voicing`, `octaves`, `jazz_melody_shells`, `impressionist_planing`, `russian_cantabile`.
+   - `measure_overrides`: hand-crafted openings, transitions, cadenzas, counter-melodies, and custom endings via compact DSL (`"G4:1.0, Bb4:0.5, [D5+G5]:1.5"`) or explicit event dicts.
 
-Generate a baseline `ArrangementSpec` JSON, then **customize it thoughtfully**
-to match the user's prompt rather than accepting a flat default:
+---
 
-```bash
-PYTHONPATH=/Users/raymond/.gemini/antigravity/scratch/piano-arranger/src python3 -m piano_arranger plan work/leadsheet.json \
-  --style chopin-ballade-1 \
-  --meter 6/4 \
-  -o work/arrangement_spec.json
-```
+## Step 4: Build, Audit Playability + Duration, and Iterate
 
-When editing `work/arrangement_spec.json`:
-- **Shape a genuine narrative arc** across `plan.sections`:
-  - `texture`: `chopin_waltz_lh`, `nocturne_arpeggio`, `agitato_surge`, `chordal_climax`
-  - `rh_style`: `solo_melody`, `bel_canto`, `sixth_harmony`, `chord_voicing`, `octaves`
-  - `reharmonize`: `none`, `romantic_color`, `dramatic`, `neapolitan_cadence`
-  - `dynamics`: `pp`, `p`, `mp`, `mf`, `f`, `ff`
-  - `pedal`: `measure`, `half_measure`, `none`
-- **Use `measure_overrides` (keyed by 1-indexed output measure number)** to
-  hand-craft signature musical moments (cadenzas, counter-melodies, custom
-  reharmonizations, chromatic transitions, or bar-range user edits):
-  - Compact note DSL supports single notes, chords (`[D5+G5]`), and rests (`R`):
-    `"G4:1.5, Bb4:0.5, [D5+G5]:2.0, [C5+Eb5]:2.0"`
-  - Or structured event lists with `pitches`, `offset`, `duration`, `velocity`,
-    `articulations` (`"accent"`, `"tenuto"`, `"staccato"`, `"arpeggiate"`),
-    `slur_start`, `slur_stop`.
-
-## Step 3: Build, Critique, and Iterate Until Clean
-
-Compile the spec into MuseScore-compatible MusicXML + MIDI and inspect the
-automated **Playability & Theory Critic** output:
+Always pass `--expected-duration <source_seconds>` when building full-song arrangements so the critic checks both **playability** AND **pacing**:
 
 ```bash
-PYTHONPATH=/Users/raymond/.gemini/antigravity/scratch/piano-arranger/src python3 -m piano_arranger build work/leadsheet.json \
-  --spec work/arrangement_spec.json \
-  -o out/<piece>.musicxml \
-  --midi out/<piece>.mid \
+PYTHONPATH=/Users/raymond/.gemini/antigravity/scratch/piano-arranger/src python3 -m piano_arranger build \
+  work/<song>_leadsheet.json \
+  --spec work/<song>_spec.json \
+  --expected-duration <source_seconds> \
+  -o out/<song>.musicxml \
+  --midi out/<song>.mid \
   --json
 ```
 
-Check the `critique` object:
-- **Zero errors required (`passed: true`):** Fix any `MEASURE_OVERFLOW`,
-  `VOICE_OVERLAP`, `HAND_SPAN_UNPLAYABLE`, `TOO_MANY_NOTES_IN_HAND`, or
-  `OUT_OF_PIANO_RANGE`.
-- **Address playability warnings:** Resolve `MUDDY_LOW_CHORD`, `HAND_CROSSING`,
-  `FAST_LEAP`, and unwanted `HARMONIC_CLASH` warnings by refining
-  `measure_overrides` or section textures and re-running `build`.
+Iterate until:
+- `passed: true` (**0 errors**: no overflows, overlaps, out-of-range notes, or impossible spans)
+- **0 avoidable warnings**: fix any `PACING_DURATION_MISMATCH`, `MUDDY_LOW_CHORD`, `FAST_LEAP`, `HAND_CROSSING`, or unwanted `HARMONIC_CLASH`.
 
-## Step 4: Render with MuseScore 4 (When Installed)
+---
 
-Check MuseScore 4 CLI status and export `.mscz`, `.pdf`, or `.mp3` previews:
+## Step 5: Render via MuseScore 4 & Visually Inspect
 
 ```bash
-PYTHONPATH=/Users/raymond/.gemini/antigravity/scratch/piano-arranger/src python3 -m piano_arranger build work/leadsheet.json \
-  --spec work/arrangement_spec.json \
-  -o out/<piece>.musicxml \
+PYTHONPATH=/Users/raymond/.gemini/antigravity/scratch/piano-arranger/src python3 -m piano_arranger build \
+  work/<song>_leadsheet.json \
+  --spec work/<song>_spec.json \
+  --expected-duration <source_seconds> \
+  -o out/<song>.musicxml \
   --render mscz,pdf,mp3
 ```
 
-Always report clickable file links to the generated `.musicxml`, `.mid`, and any
-rendered `.mscz`/`.pdf`/`.mp3` files, plus a concise summary of the critic score
-and musical choices so the user can ask for targeted bar-by-bar revisions.
+Inspect the rendered PDF (`read_file` on `out/<song>.pdf`) to check for clipped titles/expressions, clean beaming, readable notation, and dynamic balance, then share clickable links to `.mscz`, `.pdf`, `.mp3`, `.musicxml`, and `.mid`.
