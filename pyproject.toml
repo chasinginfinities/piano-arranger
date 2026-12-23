@@ -13,7 +13,7 @@ dependencies = []
 
 [project.optional-dependencies]
 audio = ["yt-dlp>=2024.8.6"]
-audio-ml = ["yt-dlp>=2024.8.6", "demucs>=4.0.1", "basic-pitch>=0.3.0"]
+audio-ml = ["yt-dlp>=2024.8.6", "demucs>=4.0.1", "librosa>=0.10.2", "soundfile>=0.12.1"]
 gemini = ["google-genai>=1.0.0"]
 dev = ["pytest>=7.0.0"]
 

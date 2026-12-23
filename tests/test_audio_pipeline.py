@@ -146,7 +146,7 @@ class TestAudioPipeline(unittest.TestCase):
             buf1 = io.StringIO()
             with redirect_stdout(buf1):
                 rc1 = cli_main(
-                    ["ingest", str(audio_target), "-o", str(lead_out), "--save-midi", str(mid_out), "--json"]
+                    ["ingest", str(audio_target), "--no-stems", "-o", str(lead_out), "--save-midi", str(mid_out), "--json"]
                 )
             self.assertEqual(rc1, 0)
             ing_payload = json.loads(buf1.getvalue())
@@ -160,6 +160,7 @@ class TestAudioPipeline(unittest.TestCase):
                     [
                         "arrange",
                         str(audio_target),
+                        "--no-stems",
                         "--style",
                         "chopin-ballade-1",
                         "--meter",
@@ -173,6 +174,36 @@ class TestAudioPipeline(unittest.TestCase):
             arr_payload = json.loads(buf2.getvalue())
             self.assertTrue(arr_payload["critique"]["passed"])
             self.assertTrue(xml_out.is_file())
+
+    def test_vocal_yin_tracks_sung_melody_with_vibrato(self) -> None:
+        from piano_arranger.audio.vocal import extract_vocal_notes, quantize_vocal_notes_to_measures
+
+        # Synthesize a 4-note monophonic singing phrase (G4, Bb4, C5, Eb5) with natural +-25 cent vibrato!
+        sr = 11025
+        target_pitches = [67, 70, 72, 75]
+        samples = []
+        for midi_p in target_pitches:
+            base_hz = 440.0 * (2.0 ** ((midi_p - 69.0) / 12.0))
+            n_samp = int(0.5 * sr)
+            phase = 0.0
+            for i in range(n_samp):
+                t = i / float(sr)
+                # 5.5 Hz vocal vibrato (+-0.25 semitone) + subtle harmonic formants
+                vib_hz = base_hz * (2.0 ** (0.25 * math.sin(2.0 * math.pi * 5.5 * t) / 12.0))
+                phase += 2.0 * math.pi * vib_hz / sr
+                env = min(1.0, i / 150.0) * min(1.0, (n_samp - i) / 150.0)
+                val = env * (0.65 * math.sin(phase) + 0.25 * math.sin(2.0 * phase) + 0.10 * math.sin(3.0 * phase))
+                samples.append(val)
+
+        events, used = extract_vocal_notes(samples, sr, backend="yin")
+        self.assertEqual(used, "yin")
+        extracted_pitches = [e.pitch for e in events]
+        self.assertEqual(extracted_pitches, target_pitches)
+
+        by_bar = quantize_vocal_notes_to_measures(
+            events, tempo_bpm=120.0, first_beat_sec=0.0, measure_quarters=4.0, num_measures=2, quantize_grid=0.25
+        )
+        self.assertEqual([n.pitch for n in by_bar[1]], target_pitches)
 
     def test_audio_status_command(self) -> None:
         st = get_audio_tool_status()

@@ -53,9 +53,11 @@ def _audio_opts_from_args(args: argparse.Namespace) -> AudioIngestOptions:
         time_signature=TimeSignature.parse(meter_raw) if meter_raw else None,
         tempo_bpm=getattr(args, "tempo", None),
         key=getattr(args, "source_key", None),
-        quantize_grid=float(getattr(args, "grid", 0.5) or 0.5),
+        quantize_grid=float(getattr(args, "grid", 0.25) or 0.25),
         backend=str(getattr(args, "backend", "auto") or "auto"),
         use_stems=use_stems,
+        vocal_tracker=str(getattr(args, "vocal_tracker", "auto") or "auto"),
+        stems_dir=getattr(args, "stems_dir", None),
         title=getattr(args, "title", None),
     )
 
@@ -96,6 +98,7 @@ def _cmd_audio_status(args: argparse.Namespace) -> int:
     print(f"YouTube / Spotify:    {'READY' if st.can_ingest_youtube else 'NEEDS yt-dlp'} "
           f"(yt-dlp={st.yt_dlp or 'no'})")
     print(f"Neural stems (Demucs): {st.demucs or 'not installed (using built-in DSP)'}")
+    print(f"Vocal F0 (pYIN):       {'READY (librosa)' if st.librosa_pyin else 'built-in YIN (install librosa for pYIN)'}")
     print(f"Basic Pitch neural:    {st.basic_pitch or 'not installed (using built-in DSP)'}")
     if st.recommended_next_install:
         print("Optional upgrades:")
@@ -374,10 +377,12 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--tempo", type=float, default=None, help="Optional known source tempo override (BPM)")
         sp.add_argument("--source-key", default=None, help="Optional known source key override for audio")
         sp.add_argument("--source-meter", default=None, help="Optional source meter for audio (default: 4/4)")
-        sp.add_argument("--grid", type=float, default=0.5, help="Audio melody quantization grid in beats (default: 0.5)")
+        sp.add_argument("--grid", type=float, default=0.25, help="Audio melody quantization grid in beats (default: 0.25)")
         sp.add_argument("--backend", default="auto", choices=["auto", "dsp", "basic-pitch"])
+        sp.add_argument("--vocal-tracker", default="auto", choices=["auto", "pyin", "yin", "skyline"])
         sp.add_argument("--stems", dest="stems", action="store_true", default=None, help="Force Demucs stem separation")
         sp.add_argument("--no-stems", dest="stems", action="store_false", help="Disable Demucs stem separation")
+        sp.add_argument("--stems-dir", default=None, help="Directory to save/reuse separated Demucs stems")
         sp.add_argument("--title", default=None, help="Optional song title override")
 
     s_styles = sub.add_parser("styles", help="List available piano arrangement styles.")

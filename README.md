@@ -24,7 +24,8 @@ Built with **zero required core dependencies** (pure Python 3.9+ stdlib), design
 * **YouTube & Spotify Track Links:**
   * YouTube URLs download cleanly via `yt-dlp` (with auto-detected `deno` JS runtime for YouTube EJS; fetches `m4a` on macOS so `ffmpeg` isn't required).
   * Spotify track URLs (`open.spotify.com/track/...`, `spotify:track:...`) resolve DRM-safely via Spotify's public oEmbed endpoint to match track title/artist via YouTube search.
-* **Automatic Neural MIR Upgrades:** When optional `demucs` (vocal/bass/harmonic stem separation) or `basic-pitch` (neural polyphonic transcription) are installed, the ingestion pipeline upgrades automatically while keeping pure-Python DSP as an always-available fallback.
+* **Vocal-First Melody Extraction (Demucs + `pYIN` / `YIN`):**
+  * For songs with a singer, `demucs` (`htdemucs`) isolates `vocals.wav`, `bass.wav`, and `other.wav`, then `librosa.pyin` (Viterbi-smoothed monophonic F0 tracking with vibrato averaging & re-attack segmentation, plus pure-Python `YIN` fallback) extracts the **actual sung vocal melody**, automatically falling back to `other.wav` during purely instrumental intros/outros. Stems can be cached and reused via `--stems-dir`.
 
 ---
 

@@ -383,8 +383,9 @@ def decode_to_mono_wav(
     input_path: str | Path,
     output_wav: str | Path,
     target_sr: int = 11025,
+    channels: int = 1,
 ) -> Path:
-    """Decode any supported audio file into a clean mono 16-bit PCM WAV at `target_sr` Hz.
+    """Decode any supported audio file into a clean 16-bit PCM WAV at `target_sr` Hz.
 
     Uses macOS built-in `afconvert` first, then `ffmpeg`, then pure-Python WAV fallback.
     """
@@ -405,13 +406,11 @@ def decode_to_mono_wav(
 
     # On macOS, afconvert natively handles mp3, m4a, aac, flac, aiff, wav, caf with zero external installs
     if afconvert and in_p.suffix.lower() not in (".ogg", ".opus", ".webm"):
-        proc = subprocess.run(
-            [afconvert, "-f", "WAVE", "-d", f"LEI16@{target_sr}", "-c", "1", str(in_p), str(out_p)],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
+        cmd = [afconvert, "-f", "WAVE", "-d", f"LEI16@{target_sr}"]
+        if channels > 0:
+            cmd.extend(["-c", str(channels)])
+        cmd.extend([str(in_p), str(out_p)])
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
         if proc.returncode == 0 and out_p.is_file() and out_p.stat().st_size > 44:
             return out_p
 
@@ -425,7 +424,7 @@ def decode_to_mono_wav(
                 "-i",
                 str(in_p),
                 "-ac",
-                "1",
+                str(max(1, channels)),
                 "-ar",
                 str(target_sr),
                 "-sample_fmt",

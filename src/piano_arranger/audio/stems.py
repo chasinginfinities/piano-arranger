@@ -24,6 +24,12 @@ def find_demucs() -> Optional[List[str]]:
     exe = shutil.which("demucs")
     if exe:
         return [exe]
+    for candidate in (
+        Path(sys.executable).parent / "demucs",
+        Path.home() / ".local" / "bin" / "demucs",
+    ):
+        if candidate.is_file():
+            return [str(candidate)]
     if importlib.util.find_spec("demucs") is not None:
         return [sys.executable, "-m", "demucs"]
     return None

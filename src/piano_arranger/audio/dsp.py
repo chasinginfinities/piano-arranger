@@ -330,12 +330,16 @@ def analyze_audio_to_leadsheet(
     key_override: Optional[str] = None,
     quantize_grid: float = 0.5,
     melody_samples: Optional[Sequence[float]] = None,
+    melody_sample_rate: Optional[int] = None,
     bass_samples: Optional[Sequence[float]] = None,
+    vocal_tracker: str = "auto",  # "auto", "pyin", "yin", "skyline"
 ) -> LeadSheet:
-    """Extract a structured LeadSheet (tempo, key, measure chords, skyline melody) from audio samples.
+    """Extract a structured LeadSheet (tempo, key, measure chords, vocal-first melody) from audio.
 
-    If separated stems (`melody_samples`, `bass_samples`) are supplied (e.g. from Demucs),
-    melody tracking uses `melody_samples` and bass weighting uses `bass_samples`.
+    When an isolated vocal stem (`melody_samples`, e.g. from Demucs) is supplied,
+    uses dedicated monophonic vocal F0 tracking (`pYIN` via librosa or built-in `YIN`)
+    for every measure where the singer is active, and automatically falls back to
+    the instrumental skyline melody during purely instrumental measures (intros/outros).
     """
     ts = time_signature or TimeSignature(4, 4)
     if not samples:
@@ -396,6 +400,26 @@ def analyze_audio_to_leadsheet(
 
     usable_sec = max(measure_sec * 0.5, active_end_sec - first_beat_sec)
     num_measures = max(1, int(round(usable_sec / measure_sec)))
+
+    # Vocal-first monophonic F0 melody extraction when an isolated vocal stem is provided
+    vocal_by_measure: Optional[Dict[int, List[MelodyNote]]] = None
+    if melody_samples is not None and vocal_tracker != "skyline":
+        from .vocal import extract_vocal_notes, quantize_vocal_notes_to_measures
+
+        v_sr = melody_sample_rate or sample_rate
+        vocal_events, _used_tracker = extract_vocal_notes(
+            melody_samples,
+            sample_rate=v_sr,
+            backend=vocal_tracker,
+        )
+        vocal_by_measure = quantize_vocal_notes_to_measures(
+            vocal_events,
+            tempo_bpm=bpm,
+            first_beat_sec=first_beat_sec,
+            measure_quarters=measure_q,
+            num_measures=num_measures,
+            quantize_grid=quantize_grid,
+        )
 
     def sum_chroma_window(feats: Sequence[FrameFeatures], t0: float, t1: float, use_bass: bool = False) -> List[float]:
         acc = [0.0] * 12
@@ -500,32 +524,36 @@ def analyze_audio_to_leadsheet(
                 chords = [ChordEvent(symbol=sym_full, offset=0.0)]
                 last_chord = sym_full
 
-        # Extract quantized melody slots across the bar and merge sustained notes cleanly
-        slot_pitches: List[Optional[int]] = []
-        slot_onsets: List[bool] = []
-        for s_idx in range(steps_per_bar):
-            st0 = m_t0 + s_idx * step_q * sec_per_beat
-            st1 = m_t0 + (s_idx + 1) * step_q * sec_per_beat
-            p = pick_melody_pitch(st0, st1, prev_mel_pitch)
-            slot_pitches.append(p)
-            slot_onsets.append(has_fresh_onset(st0))
-            if p is not None:
-                prev_mel_pitch = p
+        # Vocal-first melody: use isolated singer F0 notes whenever active; fall back to instrumental skyline
+        if vocal_by_measure is not None and vocal_by_measure.get(m_idx):
+            melody = vocal_by_measure[m_idx]
+            prev_mel_pitch = melody[-1].pitch
+        else:
+            slot_pitches: List[Optional[int]] = []
+            slot_onsets: List[bool] = []
+            for s_idx in range(steps_per_bar):
+                st0 = m_t0 + s_idx * step_q * sec_per_beat
+                st1 = m_t0 + (s_idx + 1) * step_q * sec_per_beat
+                p = pick_melody_pitch(st0, st1, prev_mel_pitch)
+                slot_pitches.append(p)
+                slot_onsets.append(has_fresh_onset(st0))
+                if p is not None:
+                    prev_mel_pitch = p
 
-        melody: List[MelodyNote] = []
-        i = 0
-        while i < len(slot_pitches):
-            p = slot_pitches[i]
-            if p is None:
-                i += 1
-                continue
-            j = i + 1
-            while j < len(slot_pitches) and slot_pitches[j] == p and not slot_onsets[j]:
-                j += 1
-            off_q = round(i * step_q, 4)
-            dur_q = round((j - i) * step_q, 4)
-            melody.append(MelodyNote(pitch=p, offset=off_q, duration=dur_q, velocity=82))
-            i = j
+            melody = []
+            i = 0
+            while i < len(slot_pitches):
+                p = slot_pitches[i]
+                if p is None:
+                    i += 1
+                    continue
+                j = i + 1
+                while j < len(slot_pitches) and slot_pitches[j] == p and not slot_onsets[j]:
+                    j += 1
+                off_q = round(i * step_q, 4)
+                dur_q = round((j - i) * step_q, 4)
+                melody.append(MelodyNote(pitch=p, offset=off_q, duration=dur_q, velocity=82))
+                i = j
 
         measures.append(MeasureLead(number=m_idx, chords=chords, melody=melody))
 

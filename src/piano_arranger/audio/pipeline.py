@@ -1,7 +1,8 @@
-"""End-to-end audio ingestion pipeline: URL/File -> Decode -> Optional Stems -> LeadSheet."""
+"""End-to-end audio ingestion pipeline: URL/File -> Decode -> Optional Stems -> Vocal F0 + Chords -> LeadSheet."""
 
 from __future__ import annotations
 
+import shutil
 import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -19,7 +20,14 @@ from .sources import (
     resolve_audio_source,
     write_mono_wav,
 )
-from .stems import find_basic_pitch, find_demucs, separate_stems_demucs, transcribe_midi_basic_pitch
+from .stems import (
+    SeparatedStems,
+    find_basic_pitch,
+    find_demucs,
+    separate_stems_demucs,
+    transcribe_midi_basic_pitch,
+)
+from .vocal import has_librosa
 
 
 @dataclass(frozen=True)
@@ -28,6 +36,7 @@ class AudioToolStatus:
     ffmpeg: Optional[str]
     yt_dlp: Optional[str]
     demucs: Optional[str]
+    librosa_pyin: bool
     basic_pitch: Optional[str]
     can_decode_local_audio: bool
     can_ingest_youtube: bool
@@ -43,6 +52,7 @@ def get_audio_tool_status() -> AudioToolStatus:
     ff = find_ffmpeg()
     yt = find_yt_dlp()
     dm = find_demucs()
+    lb = has_librosa()
     bp = find_basic_pitch()
 
     tips: List[str] = []
@@ -53,15 +63,16 @@ def get_audio_tool_status() -> AudioToolStatus:
     elif not ff:
         tips.append("brew install ffmpeg  (optional on macOS; adds OGG/Opus/WebM decoding)")
     if not dm:
-        tips.append("pip install demucs  (optional neural stem separation for dense full-band mixes)")
-    if not bp:
-        tips.append("pip install basic-pitch  (optional neural polyphonic transcription backend)")
+        tips.append("pip install demucs  (isolates singer vocals from accompaniment for accurate vocal melodies)")
+    if not lb:
+        tips.append("pip install librosa soundfile  (enables Viterbi-smoothed pYIN vocal F0 pitch tracking)")
 
     return AudioToolStatus(
         afconvert=af,
         ffmpeg=ff,
         yt_dlp=" ".join(yt) if yt else None,
         demucs=" ".join(dm) if dm else None,
+        librosa_pyin=lb,
         basic_pitch=" ".join(bp) if bp else None,
         can_decode_local_audio=bool(af or ff),
         can_ingest_youtube=bool(yt),
@@ -80,9 +91,11 @@ class AudioIngestOptions:
     time_signature: Optional[TimeSignature] = None
     tempo_bpm: Optional[float] = None
     key: Optional[str] = None
-    quantize_grid: float = 0.5
+    quantize_grid: float = 0.25
     backend: str = "auto"  # "auto", "dsp", "basic-pitch"
     use_stems: str = "auto"  # "auto", "always", "never"
+    vocal_tracker: str = "auto"  # "auto", "pyin", "yin", "skyline"
+    stems_dir: Optional[str] = None  # Cache/save separated stems (vocals/bass/other/drums)
     title: Optional[str] = None
 
 
@@ -94,7 +107,9 @@ class AudioIngestResult:
     source_kind: str
     backend_used: str
     stems_used: bool
+    vocal_tracker_used: str
     duration_sec: float
+    stems_paths: Dict[str, str] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)
 
 
@@ -118,6 +133,23 @@ def _mix_signals(a: List[float], b: List[float], wa: float = 0.5, wb: float = 0.
     return out
 
 
+def _load_cached_stems(stems_dir: Path) -> Optional[SeparatedStems]:
+    v = stems_dir / "vocals.wav"
+    o = stems_dir / "other.wav"
+    if v.is_file() and o.is_file():
+        b = stems_dir / "bass.wav"
+        d = stems_dir / "drums.wav"
+        p = stems_dir / "piano.wav"
+        return SeparatedStems(
+            vocals=v,
+            bass=b if b.is_file() else None,
+            other=o,
+            drums=d if d.is_file() else None,
+            piano=p if p.is_file() else None,
+        )
+    return None
+
+
 def ingest_audio(
     source: str,
     options: Optional[AudioIngestOptions] = None,
@@ -125,6 +157,7 @@ def ingest_audio(
     """Ingest a local audio file, YouTube URL, or Spotify track URL into a LeadSheet."""
     opts = options or AudioIngestOptions()
     notes: List[str] = []
+    stems_paths: Dict[str, str] = {}
 
     with tempfile.TemporaryDirectory(prefix="piano_arranger_audio_") as tmp:
         work_dir = Path(tmp)
@@ -147,39 +180,86 @@ def ingest_audio(
                 f"({len(samples) / float(sr):.1f}s analyzed)."
             )
         else:
+            # For Demucs, feed full-bandwidth 44.1kHz decoded WAV if available for cleanest vocal separation
             working_wav = resolved.wav_path
 
         dur_sec = round(len(samples) / float(sr), 2) if samples else 0.0
 
-        # Optional Demucs stem separation
+        # Optional Demucs stem separation (with caching via opts.stems_dir!)
         stems_used = False
         melody_samples: Optional[List[float]] = None
+        melody_sr: int = sr
         bass_samples: Optional[List[float]] = None
         harmony_samples: List[float] = samples
 
         want_stems = opts.use_stems == "always" or (opts.use_stems == "auto" and find_demucs() is not None)
-        if want_stems:
+        cached_dir = Path(opts.stems_dir).resolve() if opts.stems_dir else None
+        stems: Optional[SeparatedStems] = _load_cached_stems(cached_dir) if cached_dir else None
+
+        if stems is not None:
+            notes.append(f"Reused cached vocal/accompaniment stems from {cached_dir}.")
+        elif want_stems:
             try:
-                stems = separate_stems_demucs(working_wav, work_dir / "stems")
-                if stems.vocals:
-                    v_wav = decode_to_mono_wav(stems.vocals, work_dir / "vocals_mono.wav", target_sr=sr)
-                    melody_samples, _ = read_mono_wav(v_wav)
-                if stems.bass:
-                    b_wav = decode_to_mono_wav(stems.bass, work_dir / "bass_mono.wav", target_sr=sr)
-                    bass_samples, _ = read_mono_wav(b_wav)
-                if stems.other:
-                    o_wav = decode_to_mono_wav(stems.other, work_dir / "other_mono.wav", target_sr=sr)
-                    other_s, _ = read_mono_wav(o_wav)
-                    harmony_samples = _mix_signals(other_s, bass_samples or [], 0.65, 0.35) if bass_samples else other_s
-                stems_used = True
-                notes.append("Separated mix into stems via Demucs (vocals + bass + harmonic accompaniment).")
+                # Decode full-fidelity 44100 Hz stereo WAV for Demucs when not sliced
+                demucs_input = working_wav
+                if opts.start_sec == 0 and opts.duration_sec is None and resolved.raw_downloaded_path:
+                    hi_wav = work_dir / "demucs_input_44k_stereo.wav"
+                    try:
+                        decode_to_mono_wav(resolved.raw_downloaded_path, hi_wav, target_sr=44100, channels=2)
+                        demucs_input = hi_wav
+                    except Exception:
+                        demucs_input = working_wav
+
+                stems = separate_stems_demucs(demucs_input, work_dir / "stems")
+                if cached_dir is not None:
+                    cached_dir.mkdir(parents=True, exist_ok=True)
+                    for name, spath in (
+                        ("vocals", stems.vocals),
+                        ("bass", stems.bass),
+                        ("other", stems.other),
+                        ("drums", stems.drums),
+                    ):
+                        if spath and spath.is_file():
+                            dst = cached_dir / f"{name}.wav"
+                            shutil.copy2(spath, dst)
+                            stems_paths[name] = str(dst)
+                    stems = _load_cached_stems(cached_dir) or stems
+                notes.append("Separated mix into stems via Demucs (vocals + bass + other; drums dropped).")
             except Exception as exc:
                 if opts.use_stems == "always":
                     raise
                 notes.append(f"Demucs unavailable ({exc}); fell back to direct mix analysis.")
 
-        # Optional Basic Pitch neural backend
-        use_bp = opts.backend == "basic-pitch" or (opts.backend == "auto" and find_basic_pitch() is not None)
+        if stems is not None:
+            stems_used = True
+            for name, spath in (("vocals", stems.vocals), ("bass", stems.bass), ("other", stems.other)):
+                if spath and spath.is_file() and name not in stems_paths:
+                    stems_paths[name] = str(spath)
+            if stems.vocals:
+                # Use 22050 Hz for pYIN vocal F0 precision when librosa is installed
+                melody_sr = 22050 if has_librosa() else sr
+                v_wav = decode_to_mono_wav(stems.vocals, work_dir / "vocals_mono.wav", target_sr=melody_sr)
+                melody_samples, melody_sr = read_mono_wav(v_wav)
+                if opts.start_sec > 0 or opts.duration_sec is not None:
+                    # Only slice if cached stems were full-length
+                    if len(melody_samples) > int((dur_sec + 1.0) * melody_sr):
+                        melody_samples = _slice_samples(melody_samples, melody_sr, opts.start_sec, opts.duration_sec)
+            if stems.bass:
+                b_wav = decode_to_mono_wav(stems.bass, work_dir / "bass_mono.wav", target_sr=sr)
+                bass_samples, _ = read_mono_wav(b_wav)
+                if len(bass_samples) > int((dur_sec + 1.0) * sr):
+                    bass_samples = _slice_samples(bass_samples, sr, opts.start_sec, opts.duration_sec)
+            if stems.other:
+                o_wav = decode_to_mono_wav(stems.other, work_dir / "other_mono.wav", target_sr=sr)
+                other_s, _ = read_mono_wav(o_wav)
+                if len(other_s) > int((dur_sec + 1.0) * sr):
+                    other_s = _slice_samples(other_s, sr, opts.start_sec, opts.duration_sec)
+                harmony_samples = _mix_signals(other_s, bass_samples or [], 0.65, 0.35) if bass_samples else other_s
+
+        # Optional Basic Pitch neural backend (only when explicitly selected or no vocal F0 path)
+        use_bp = opts.backend == "basic-pitch" or (
+            opts.backend == "auto" and not stems_used and find_basic_pitch() is not None
+        )
         if use_bp:
             try:
                 bp_mid = transcribe_midi_basic_pitch(working_wav, work_dir / "basic_pitch")
@@ -196,15 +276,21 @@ def ingest_audio(
                     source_kind=resolved.source_kind,
                     backend_used="basic-pitch",
                     stems_used=stems_used,
+                    vocal_tracker_used="basic-pitch",
                     duration_sec=dur_sec,
+                    stems_paths=stems_paths,
                     notes=notes,
                 )
             except Exception as exc:
                 if opts.backend == "basic-pitch":
                     raise
-                notes.append(f"Basic Pitch fallback ({exc}); using built-in DSP analyzer.")
+                notes.append(f"Basic Pitch fallback ({exc}); using DSP/vocal F0 analyzer.")
 
-        # Built-in zero-dependency DSP musical analyzer
+        vocal_tracker_used = (
+            "skyline"
+            if melody_samples is None or opts.vocal_tracker == "skyline"
+            else ("pyin" if (opts.vocal_tracker == "pyin" or (opts.vocal_tracker == "auto" and has_librosa())) else "yin")
+        )
         lead = analyze_audio_to_leadsheet(
             samples=harmony_samples,
             sample_rate=sr,
@@ -216,17 +302,21 @@ def ingest_audio(
             key_override=opts.key,
             quantize_grid=opts.quantize_grid,
             melody_samples=melody_samples,
+            melody_sample_rate=melody_sr,
             bass_samples=bass_samples,
+            vocal_tracker=opts.vocal_tracker,
         )
         notes.append(
-            f"Analyzed {dur_sec:.1f}s with built-in DSP: key={lead.key}, "
-            f"tempo={lead.tempo_bpm:.1f} BPM, measures={len(lead.measures)}."
+            f"Analyzed {dur_sec:.1f}s (stems={stems_used}, melody={vocal_tracker_used}): "
+            f"key={lead.key}, meter={lead.time_signature}, tempo={lead.tempo_bpm:.1f} BPM, measures={len(lead.measures)}."
         )
         return AudioIngestResult(
             leadsheet=lead,
             source_kind=resolved.source_kind,
-            backend_used="dsp",
+            backend_used="dsp+vocal_f0" if stems_used else "dsp",
             stems_used=stems_used,
+            vocal_tracker_used=vocal_tracker_used,
             duration_sec=dur_sec,
+            stems_paths=stems_paths,
             notes=notes,
         )

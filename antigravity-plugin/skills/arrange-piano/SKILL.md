@@ -19,20 +19,28 @@ This workflow runs **directly inside Antigravity using your Antigravity quota**
 
 ## Toolkit Command Prefix
 
+Use the project virtualenv when available (includes `demucs` vocal stem
+separation and `librosa` `pYIN` vocal F0 tracking), or fall back to pure
+Python stdlib:
+
 ```bash
+/Users/raymond/.gemini/antigravity/scratch/piano-arranger/.venv/bin/piano-arranger <subcommand>
+# Fallback without venv:
 PYTHONPATH=/Users/raymond/.gemini/antigravity/scratch/piano-arranger/src python3 -m piano_arranger <subcommand>
 ```
 
 ---
 
-## Step 1: Source Fidelity First (Never Compress or Truncate!)
+## Step 1: Source Fidelity First (Real Vocal Melody, True Meter & Full Form!)
 
 Before picking a single piano texture, lock down the **real musical facts** of
 the source song:
 
-1. **Acquire & Ingest:**
-   - Check tools (`audio-status`) and ingest audio/URLs (`ingest <source> -o work/leadsheet.json`) or inspect MIDI/MusicXML (`inspect <file>`).
-   - **Listen to the actual audio** (via `read_file` on the downloaded `.m4a`/`.wav`/`.mp3`) whenever working from audio/YouTube so you hear the true phrasing, dynamics, sections, and meter rather than trusting raw DSP blindly.
+1. **Acquire, Isolate Vocals, & Extract Real Singer Melody:**
+   - Check tools (`audio-status`) and ingest audio/URLs with stem caching (`ingest <source> --stems-dir work/stems/<song> --source-meter <meter> -o work/leadsheet.json --save-midi work/extracted.mid`).
+   - **For songs with a singer, the melody MUST come from the singer's isolated vocal stem (`vocals.wav`) tracked via `pYIN`/`YIN` F0** — never rely on raw full-mix FFT skyline or invent a melody from vague ear-impressions!
+   - When the singer is silent (intros, instrumental solos, piano outros), the pipeline automatically falls back to the instrumental stem (`other.wav`).
+   - **Listen to the actual audio** (and the isolated `vocals.wav` stem via `read_file`) to verify phrasing, meter, and section boundaries against the extracted notes.
 2. **Cross-Check Harmony Online:**
    - When the song is a known track, run targeted `search_web` queries for published chord charts/tabs to cross-check verse, pre-chorus, chorus, bridge, and outro harmonies (especially modal mixture, diminished passing chords, and secondary dominants!).
 3. **Verify True Meter & Duration Math (Critical Guardrail!):**
