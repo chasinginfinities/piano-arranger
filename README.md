@@ -18,14 +18,18 @@ Built with **zero required core dependencies** (pure Python 3.9+ stdlib), design
 * **Deterministic Playability, Theory & Pacing Critic:** Audits exact beat math, hand-span limits (≤ 10th), muddy low-register intervals below C3, fast leaps, hand crossings, harmonic clashes, and **total duration / pacing** against the source song (`--expected-duration`).
 * **MuseScore 4 Native Export:** Emits clean MusicXML 4.0 grand-staff scores with key-aware enharmonic spelling, dynamics, pedal lines, slurs, rehearsal marks, plus expressive MIDI with CC64 pedaling. Auto-detects MuseScore 4 CLI (`mscore`) to render `.mscz`, `.pdf`, `.png`, and `.mp3`.
 
-### MVP 2 — Audio, YouTube & Spotify Ingestion
-* **Zero-Dependency Local Audio Decoding (macOS):** Uses built-in `/usr/bin/afconvert` (or `ffmpeg`) to decode `.mp3`, `.m4a`, `.aac`, `.flac`, `.aiff`, and `.wav` into mono PCM WAV.
-* **Pure-Python Musical DSP Analyzer:** Built-in radix-2 FFT, onset-autocorrelation tempo & beat-phase tracking, harmonic-summation chroma + bass analysis, Krumhansl-Schmuckler key detection, measure/half-measure chord detection, and skyline melody quantization (`--start` / `--duration` clip slicing supported).
+### MVP 2 — Staged Audio, YouTube & Spotify Pipeline (`extract` → `quantize` → `preview`)
+* **Zero-Dependency Local Audio Decoding (macOS):** Uses built-in `/usr/bin/afconvert` (or `ffmpeg`) to decode `.mp3`, `.m4a`, `.aac`, `.flac`, `.aiff`, and `.wav` into mono/stereo PCM WAV.
 * **YouTube & Spotify Track Links:**
   * YouTube URLs download cleanly via `yt-dlp` (with auto-detected `deno` JS runtime for YouTube EJS; fetches `m4a` on macOS so `ffmpeg` isn't required).
   * Spotify track URLs (`open.spotify.com/track/...`, `spotify:track:...`) resolve DRM-safely via Spotify's public oEmbed endpoint to match track title/artist via YouTube search.
-* **Vocal-First Melody Extraction (Demucs + `pYIN` / `YIN`):**
-  * For songs with a singer, `demucs` (`htdemucs`) isolates `vocals.wav`, `bass.wav`, and `other.wav`, then `librosa.pyin` (Viterbi-smoothed monophonic F0 tracking with vibrato averaging & re-attack segmentation, plus pure-Python `YIN` fallback) extracts the **actual sung vocal melody**, automatically falling back to `other.wav` during purely instrumental intros/outros. Stems can be cached and reused via `--stems-dir`.
+* **Vocal-First Melody & Elastic Beat Extraction (`extract`):**
+  * `demucs` (`htdemucs`, cached via `--stems-dir`) isolates `vocals.wav`, `bass.wav`, and `other.wav`.
+  * **Elastic Beat Grid (`beats.json`):** Tracks fluctuating beats (`librosa.beat.beat_track` or zero-dependency pure-Python Ellis DP) so natural singer/pianist rubato is absorbed before quantization.
+  * `librosa.pyin` (plus pure-Python `YIN` fallback) extracts continuous-time sung F0 notes into an unquantized `raw_transcription.json`, automatically falling back to `other.wav` during purely instrumental intros/outros.
+* **Rubato-Aware Smart Quantizer (`quantize`) & Bare Lead Sheet Checkpoint (`preview`):**
+  * **Smart Quantization (`--mode smart` / `strict`):** Estimates and compensates global + local vocal lag, absorbs vocal pitch scoops, closes consonant micro-gaps, and uses metrically weighted 1D Viterbi DP to eliminate rubato 16th-note stutters in milliseconds (without re-running Demucs!). Works on both `raw_transcription.json` and existing `leadsheet.json` / `.mid` files.
+  * **Lead Sheet Preview (`preview`):** Renders a transparent bare Lead Sheet (exact quantized melody + quiet block chords + chord symbols) to `.pdf`/`.mp3`/`.mscz` so you can verify melody and harmony *before* applying composer styles.
 
 ---
 
@@ -38,21 +42,32 @@ PYTHONPATH=src python3 -m piano_arranger audio-status
 PYTHONPATH=src python3 -m piano_arranger musescore-status
 ```
 
-### 2. Arrange Directly from Audio, YouTube, MIDI, or Lead Sheet
+### 2. Staged Pipeline: Extract → Smart Quantize → Lead Sheet Preview → Arrange
 
 ```bash
-# Extract a LeadSheet JSON + MIDI from a local MP3/M4A/WAV (or YouTube/Spotify URL)
-PYTHONPATH=src python3 -m piano_arranger ingest path/to/song.mp3 \
-  --start 0 --duration 45 \
-  -o out/song_leadsheet.json \
-  --save-midi out/song_extracted.mid
+# Stages 1-3: Acquire audio, cache Demucs stems, track elastic beats, save unquantized transcription
+piano-arranger extract path/to/song.mp3 \
+  --stems-dir work/song/stems \
+  --beats-out work/song/beats.json \
+  --source-meter 3/4 \
+  -o work/song/raw_transcription.json
 
-# Arrange directly in Chopin Ballade No. 1 style (6/4) and render via MuseScore 4
-PYTHONPATH=src python3 -m piano_arranger arrange path/to/song.mp3 \
-  --style chopin-ballade-1 \
-  --meter 6/4 \
-  --save-leadsheet out/song_leadsheet.json \
-  --save-spec out/song_spec.json \
+# Stage 4: Rubato-aware smart quantization (instant & repeatable!) -> clean LeadSheet JSON
+piano-arranger quantize work/song/raw_transcription.json \
+  --mode smart \
+  --vocal-lag auto \
+  -o work/song/leadsheet.json \
+  --save-midi work/song/leadsheet.mid
+
+# Stage 4 Checkpoint: Render bare Lead Sheet preview (melody + quiet block chords) to verify before styling
+piano-arranger preview work/song/leadsheet.json \
+  -o work/song/leadsheet_preview.musicxml \
+  --render pdf,mp3
+
+# Stages 5-6: Arrange verified Lead Sheet in Chopin style and render via MuseScore 4
+piano-arranger arrange work/song/leadsheet.json \
+  --style chopin-waltz \
+  --save-spec work/song/chopin_spec.json \
   -o out/song_chopin.musicxml \
   --render mscz,pdf,mp3
 ```

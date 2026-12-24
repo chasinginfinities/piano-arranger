@@ -205,6 +205,156 @@ class TestAudioPipeline(unittest.TestCase):
         )
         self.assertEqual([n.pitch for n in by_bar[1]], target_pitches)
 
+    def test_elastic_beat_grid_tracks_rubato_and_roundtrips(self) -> None:
+        from piano_arranger.audio.beats import BeatGrid, track_elastic_beats
+
+        # Build a beat grid with realistic tempo drift (108 BPM -> 96 BPM)
+        beats = [0.0]
+        for i in range(12):
+            bpm = 108.0 if i < 6 else 96.0
+            beats.append(round(beats[-1] + 60.0 / bpm, 4))
+        grid = BeatGrid(beat_times=beats, tempo_bpm=102.0, tracker_used="librosa")
+        self.assertAlmostEqual(grid.sec_to_quarter(beats[6]), 6.0, places=3)
+        self.assertAlmostEqual(grid.quarter_to_sec(6.5), 0.5 * (beats[6] + beats[7]), places=3)
+
+        # JSON roundtrip
+        rebuilt = BeatGrid.from_dict(grid.to_dict())
+        self.assertEqual(rebuilt.beat_times, grid.beat_times)
+
+        # Pure-Python DP beat tracker on synthesized audio
+        sr = 11025
+        samples = synthesize_leadsheet_samples(self.lead, sample_rate=sr)
+        dp_grid = track_elastic_beats(samples, sr, backend="dsp_dp")
+        self.assertEqual(dp_grid.tracker_used, "dsp_dp")
+        self.assertAlmostEqual(dp_grid.tempo_bpm, 92.0, delta=6.0)
+        self.assertGreater(len(dp_grid.beat_times), 40)
+
+    def test_smart_quantizer_removes_vocal_rubato_lag_scoops_and_sixteenth_stutters(self) -> None:
+        from piano_arranger.audio.beats import BeatGrid
+        from piano_arranger.audio.quantize import QuantizeOptions, quantize_leadsheet, quantize_transcription
+        from piano_arranger.audio.transcription import RawChordSegment, RawNote, RawTranscription
+        from piano_arranger.models import ChordEvent, MeasureLead, MelodyNote, TimeSignature
+
+        # Simulate a 3/4 waltz melody (6 smooth eighths/bar) sung +0.14 beats behind the beat with rubato jitter
+        # plus a short vocal pitch scoop (B4 -> C5) before beat 1 of bar 1!
+        pitches = [72, 75, 77, 79, 77, 75, 71, 75, 77, 79, 77, 75]
+        jitter = [0.02, -0.03, 0.04, 0.05, -0.02, 0.01, 0.03, -0.01, 0.04, 0.02, -0.03, 0.02]
+        lag = 0.14
+        raw_notes = [
+            # Brief 0.13-beat vocal scoop a semitone below C5 right before note 0
+            RawNote(pitch=71, start_sec=0.0, end_sec=0.07, start_q=0.01, end_q=0.14, velocity=62, confidence=0.7),
+        ]
+        for idx, (p, jit) in enumerate(zip(pitches, jitter)):
+            q0 = idx * 0.5 + lag + jit
+            q1 = (idx + 1) * 0.5 + lag + jit - 0.04
+            raw_notes.append(
+                RawNote(pitch=p, start_sec=q0 * 0.55, end_sec=q1 * 0.55, start_q=q0, end_q=q1, velocity=80, confidence=0.95)
+            )
+
+        raw = RawTranscription(
+            title="Rubato Waltz Test",
+            key="Eb major",
+            time_signature=TimeSignature(3, 4),
+            duration_sec=4.0,
+            num_measures=2,
+            beat_grid=BeatGrid.uniform(108.0, 4.0),
+            vocal_notes=raw_notes,
+            chords=[
+                RawChordSegment(measure=1, offset_q=0.0, symbol="Abmaj7"),
+                RawChordSegment(measure=2, offset_q=0.0, symbol="Abm"),
+            ],
+            stems_used=True,
+            vocal_tracker_used="pyin",
+        )
+
+        res = quantize_transcription(raw, options=QuantizeOptions(mode="smart", vocal_lag_mode="auto"))
+        self.assertGreaterEqual(res.report.scoops_absorbed, 1)
+        self.assertGreater(res.report.estimated_global_lag_beats, 0.05)
+        self.assertEqual(res.report.offbeat_sixteenths_after, 0)
+        bar1_offsets = [n.offset for n in res.leadsheet.measures[0].melody]
+        bar1_pitches = [n.pitch for n in res.leadsheet.measures[0].melody]
+        self.assertEqual(bar1_offsets, [0.0, 0.5, 1.0, 1.5, 2.0, 2.5])
+        self.assertEqual(bar1_pitches, [72, 75, 77, 79, 77, 75])
+
+        # Also test quantize_leadsheet directly on an existing shaky 16th-shifted bar (like Bar 10 rubato drift)
+        shaky = LeadSheet(
+            title="Shaky Bar Test",
+            key="Eb major",
+            tempo_bpm=108.0,
+            time_signature=TimeSignature(3, 4),
+            measures=[
+                MeasureLead(
+                    number=1,
+                    section="Pre-Chorus",
+                    chords=[ChordEvent("Abmaj7", 0.0)],
+                    melody=[
+                        MelodyNote(72, 0.0, 0.75, 70),
+                        MelodyNote(75, 0.75, 0.5, 70),
+                        MelodyNote(77, 1.25, 0.5, 72),
+                        MelodyNote(79, 1.75, 0.75, 74),
+                        MelodyNote(77, 2.5, 0.5, 70),
+                    ],
+                )
+            ],
+        )
+        cleaned = quantize_leadsheet(shaky, options=QuantizeOptions(mode="smart"))
+        self.assertEqual(cleaned.report.offbeat_sixteenths_before, 3)
+        self.assertEqual(cleaned.report.offbeat_sixteenths_after, 0)
+        self.assertEqual(cleaned.leadsheet.measures[0].section, "Pre-Chorus")
+        self.assertEqual([n.pitch for n in cleaned.leadsheet.measures[0].melody], [72, 75, 77, 79, 77])
+
+    def test_staged_cli_extract_quantize_preview(self) -> None:
+        sr = 11025
+        samples = synthesize_leadsheet_samples(self.lead, sample_rate=sr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            wav_path = tmp_dir / "autumn.wav"
+            write_mono_wav(samples, sr, wav_path)
+
+            raw_out = tmp_dir / "raw_transcription.json"
+            beats_out = tmp_dir / "beats.json"
+            lead_out = tmp_dir / "leadsheet.json"
+            prev_xml = tmp_dir / "leadsheet_preview.musicxml"
+
+            b1 = io.StringIO()
+            with redirect_stdout(b1):
+                rc1 = cli_main(
+                    [
+                        "extract",
+                        str(wav_path),
+                        "--no-stems",
+                        "--beat-backend",
+                        "dsp_dp",
+                        "--beats-out",
+                        str(beats_out),
+                        "-o",
+                        str(raw_out),
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc1, 0)
+            self.assertTrue(raw_out.is_file())
+            self.assertTrue(beats_out.is_file())
+
+            b2 = io.StringIO()
+            with redirect_stdout(b2):
+                rc2 = cli_main(
+                    ["quantize", str(raw_out), "--mode", "smart", "-o", str(lead_out), "--json"]
+                )
+            self.assertEqual(rc2, 0)
+            q_payload = json.loads(b2.getvalue())
+            self.assertEqual(q_payload["input_kind"], "raw_transcription")
+            self.assertEqual(q_payload["leadsheet"]["key"], "G minor")
+            self.assertTrue(lead_out.is_file())
+
+            b3 = io.StringIO()
+            with redirect_stdout(b3):
+                rc3 = cli_main(["preview", str(lead_out), "-o", str(prev_xml), "--json"])
+            self.assertEqual(rc3, 0)
+            self.assertTrue(prev_xml.is_file())
+            self.assertTrue(prev_xml.with_suffix(".mid").is_file())
+
     def test_audio_status_command(self) -> None:
         st = get_audio_tool_status()
         self.assertIsInstance(st.can_decode_local_audio, bool)

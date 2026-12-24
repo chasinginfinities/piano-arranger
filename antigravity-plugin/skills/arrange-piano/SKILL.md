@@ -3,16 +3,18 @@ name: arrange-piano
 description: >-
   Core style-agnostic workflow for arranging songs (YouTube URLs, Spotify links,
   MP3/M4A/WAV audio, MIDI, MusicXML, or JSON lead sheets) into full-length,
-  playable MuseScore 4 solo piano scores. Handles audio/MIDI ingestion, meter
-  and duration fidelity checks, chord cross-checking, progressive-disclosure
-  style skill routing, playability critique, and MuseScore rendering.
+  playable MuseScore 4 solo piano scores. Handles staged audio ingestion
+  (extract -> elastic beats -> rubato-aware smart quantize -> bare lead-sheet
+  preview checkpoint), meter/duration fidelity, chord cross-checking,
+  progressive-disclosure style skill routing, playability critique, and
+  MuseScore rendering.
 ---
 
 # Solo Piano Arranger — Core Workflow (Style-Agnostic)
 
 Use this skill as the conductor whenever the user wants to arrange a song for
-solo piano, inspect an audio/MIDI source, refine bars, validate pianist
-playability, or export MuseScore 4 files.
+solo piano, inspect an audio/MIDI source, clean rubato transcription into a lead
+sheet, refine bars, validate pianist playability, or export MuseScore 4 files.
 
 This workflow runs **directly inside Antigravity using your Antigravity quota**
 — no separate `GEMINI_API_KEY` is needed.
@@ -20,8 +22,8 @@ This workflow runs **directly inside Antigravity using your Antigravity quota**
 ## Toolkit Command Prefix
 
 Use the project virtualenv when available (includes `demucs` vocal stem
-separation and `librosa` `pYIN` vocal F0 tracking), or fall back to pure
-Python stdlib:
+separation and `librosa` `pYIN` vocal F0 + elastic beat tracking), or fall back
+to pure Python stdlib:
 
 ```bash
 /Users/raymond/.gemini/antigravity/scratch/piano-arranger/.venv/bin/piano-arranger <subcommand>
@@ -31,28 +33,61 @@ PYTHONPATH=/Users/raymond/.gemini/antigravity/scratch/piano-arranger/src python3
 
 ---
 
-## Step 1: Source Fidelity First (Real Vocal Melody, True Meter & Full Form!)
+## Staged Data Pipeline (Transcribe & Lock Lead Sheet BEFORE Arranging!)
 
-Before picking a single piano texture, lock down the **real musical facts** of
-the source song:
+Separate **Audio → Clean Lead Sheet** from **Clean Lead Sheet → Stylized Arrangement**
+using cached, inspectable artifacts in `work/<song>/`:
 
-1. **Acquire, Isolate Vocals, & Extract Real Singer Melody:**
-   - Check tools (`audio-status`) and ingest audio/URLs with stem caching (`ingest <source> --stems-dir work/stems/<song> --source-meter <meter> -o work/leadsheet.json --save-midi work/extracted.mid`).
-   - **For songs with a singer, the melody MUST come from the singer's isolated vocal stem (`vocals.wav`) tracked via `pYIN`/`YIN` F0** — never rely on raw full-mix FFT skyline or invent a melody from vague ear-impressions!
-   - When the singer is silent (intros, instrumental solos, piano outros), the pipeline automatically falls back to the instrumental stem (`other.wav`).
-   - **Listen to the actual audio** (and the isolated `vocals.wav` stem via `read_file`) to verify phrasing, meter, and section boundaries against the extracted notes.
-2. **Cross-Check Harmony Online:**
-   - When the song is a known track, run targeted `search_web` queries for published chord charts/tabs to cross-check verse, pre-chorus, chorus, bridge, and outro harmonies (especially modal mixture, diminished passing chords, and secondary dominants!).
-3. **Verify True Meter & Duration Math (Critical Guardrail!):**
-   - Determine the song's natural meter (`3/4` waltz, `4/4`, `6/8`, `12/8`, etc.) — **do NOT force a foreign meter onto a song unless the user explicitly asks to recast it.**
-   - Check the pacing formula against the actual recording length:
+```text
+Stage 1-3: extract   Audio/URL -> stems + beats.json + raw_transcription.json (unquantized!)
+Stage 4:   quantize  raw_transcription.json (or leadsheet.json) -> leadsheet.json (rubato-cleaned)
+   ★ CHECKPOINT: preview leadsheet.json -> leadsheet_preview.{pdf,mp3,mscz} (bare melody + block chords)
+Stage 5:   plan/build leadsheet.json + Style Skill -> spec.json -> arranged.{musicxml,mid}
+Stage 6:   audit/render Playability + pacing critic -> MuseScore 4 .{mscz,pdf,mp3}
+```
+
+### Stage 1–3: Acquire, Isolate Vocals, Elastic Beats & Raw Extract
+
+1. Check tools (`audio-status`) and run `extract` with cached stems + elastic beats:
+   ```bash
+   piano-arranger extract <source> \
+     --stems-dir work/<song>/stems \
+     --beats-out work/<song>/beats.json \
+     --source-meter <meter> \
+     -o work/<song>/raw_transcription.json
+   ```
+   - **For songs with a singer, the melody MUST come from the singer's isolated vocal stem (`vocals.wav`) tracked via `pYIN`/`YIN` F0** — never raw full-mix skyline or ear-guesses.
+   - During purely instrumental sections (intros, solos, piano outros), the pipeline automatically falls back to the instrumental stem (`other.wav`).
+   - **Elastic Beat Grid (`beats.json`):** Tracks fluctuating beats (`librosa.beat.beat_track` or pure-Python Ellis DP) so natural rubato & ritardandos are absorbed before quantization.
+   - **Cross-Check Harmony Online:** For known songs, run targeted `search_web` queries for chord charts/tabs to cross-check modal mixture, diminished passing chords, and secondary dominants.
+   - **Verify True Meter & Duration Math:** Never force a foreign meter unless asked. Check:
      $$\text{bars} \approx \frac{\text{recording\_seconds}}{\text{measure\_quarters} \times (60 / \text{bpm})}$$
-   - Example: A 2m51s (171s) `3/4` waltz at ~103 BPM (`1.75s/bar`) is roughly **90–100 bars** (where most harmonies breathe across 1–2 full bars), NOT 35–40 compressed bars!
-   - Map **every section** of the original form (Intro, Verse 1, Pre-Chorus, Chorus 1, Verse 2/Chorus 1b, Bridge, Final Climax Chorus, Epilogue, Instrumental Outro) unless the user asks for an abridged excerpt.
+
+### Stage 4: Rubato-Aware Smart Quantize & ★ Lead Sheet Checkpoint ★
+
+2. Convert `raw_transcription.json` into a clean, beat-aligned `leadsheet.json` (re-runnable in milliseconds without re-running Demucs!):
+   ```bash
+   piano-arranger quantize work/<song>/raw_transcription.json \
+     --mode smart \
+     --vocal-lag auto \
+     -o work/<song>/leadsheet.json \
+     --save-midi work/<song>/leadsheet.mid
+   ```
+   - `--mode smart` (default): Vocal lag compensation + vocal pitch-scoop absorption + metrically weighted 1D Viterbi quantization (eliminates rubato 16th-note stutters while preserving real fast ornaments).
+   - `--mode strict`: Forces clean eighth/quarter-note grid (`0.5` beats)—ideal for lyrical waltzes and ballads.
+   - You can also re-quantize an existing `leadsheet.json` or rubato `.mid` directly with `piano-arranger quantize`.
+3. **★ Lead Sheet Checkpoint (Verify BEFORE Styling!):**
+   Render a bare, zero-ornament preview (exact melody + quiet block chords + chord symbols):
+   ```bash
+   piano-arranger preview work/<song>/leadsheet.json \
+     -o work/<song>/leadsheet_preview.musicxml \
+     --render pdf,mp3
+   ```
+   Listen to `leadsheet_preview.mp3` (and compare against `vocals.wav` / original recording via `read_file`) and inspect `leadsheet_preview.pdf`. Fix any chord/rhythm issues or re-quantize until the Lead Sheet is rock-solid—**only then** move to styling!
 
 ---
 
-## Step 2: Route to a Style Skill (Progressive Disclosure)
+## Stage 5: Route to a Style Skill (Progressive Disclosure) & Author `ArrangementSpec`
 
 Do **not** hardcode one composer's habits into every arrangement. Load **only**
 the relevant School and/or Composer skill for the user's request:
@@ -65,48 +100,29 @@ the relevant School and/or Composer skill for the user's request:
 
 Run `styles --json` to see all built-in Python presets and texture IDs.
 
----
-
-## Step 3: Author the Curated Lead Sheet & `ArrangementSpec`
-
-1. Save a clean, full-form `work/<song>_leadsheet.json` with accurate key, true meter, tempo, section labels, verified chords, and faithful melody pitches/rhythms.
-2. Create `work/<song>_spec.json` combining:
-   - `plan.sections`: section-by-section texture, `rh_style`, dynamics, expression, `tempo_scale` (rubato!), and pedaling.
-   - Available LH textures: `waltz_3_4`, `waltz_lyrical_arp`, `nocturne_arpeggio`, `sustained_pad`, `chopin_waltz_lh`, `agitato_surge`, `chordal_climax`, `jazz_waltz_comp`, `jazz_rootless_comp`, `impressionist_shimmer`, `rachmaninoff_surge`.
-   - Available RH styles: `solo_melody`, `bel_canto`, `sixth_harmony`, `chord_voicing`, `octaves`, `jazz_melody_shells`, `impressionist_planing`, `russian_cantabile`.
-   - `measure_overrides`: hand-crafted openings, transitions, cadenzas, counter-melodies, and custom endings via compact DSL (`"G4:1.0, Bb4:0.5, [D5+G5]:1.5"`) or explicit event dicts.
+Create `work/<song>/<style>_spec.json` combining:
+- `plan.sections`: section-by-section texture, `rh_style`, dynamics, expression, `tempo_scale` (rubato!), and pedaling.
+  - LH textures: `waltz_3_4`, `waltz_lyrical_arp`, `nocturne_arpeggio`, `sustained_pad`, `chopin_waltz_lh`, `agitato_surge`, `chordal_climax`, `jazz_waltz_comp`, `jazz_rootless_comp`, `impressionist_shimmer`, `rachmaninoff_surge`.
+  - RH styles: `solo_melody`, `bel_canto`, `sixth_harmony`, `chord_voicing`, `octaves`, `jazz_melody_shells`, `impressionist_planing`, `russian_cantabile`.
+- `measure_overrides`: hand-crafted openings, transitions, cadenzas, counter-melodies, and custom endings via compact DSL (`"G4:1.0, Bb4:0.5, [D5+G5]:1.5"`) or explicit event dicts.
 
 ---
 
-## Step 4: Build, Audit Playability + Duration, and Iterate
+## Stage 6: Build, Audit Playability + Duration, and Render via MuseScore 4
 
-Always pass `--expected-duration <source_seconds>` when building full-song arrangements so the critic checks both **playability** AND **pacing**:
+Always pass `--expected-duration <source_seconds>` so the critic checks both **playability** AND **pacing**:
 
 ```bash
-PYTHONPATH=/Users/raymond/.gemini/antigravity/scratch/piano-arranger/src python3 -m piano_arranger build \
-  work/<song>_leadsheet.json \
-  --spec work/<song>_spec.json \
+piano-arranger build work/<song>/leadsheet.json \
+  --spec work/<song>/<style>_spec.json \
   --expected-duration <source_seconds> \
   -o out/<song>.musicxml \
   --midi out/<song>.mid \
+  --render mscz,pdf,mp3 \
   --json
 ```
 
 Iterate until:
 - `passed: true` (**0 errors**: no overflows, overlaps, out-of-range notes, or impossible spans)
 - **0 avoidable warnings**: fix any `PACING_DURATION_MISMATCH`, `MUDDY_LOW_CHORD`, `FAST_LEAP`, `HAND_CROSSING`, or unwanted `HARMONIC_CLASH`.
-
----
-
-## Step 5: Render via MuseScore 4 & Visually Inspect
-
-```bash
-PYTHONPATH=/Users/raymond/.gemini/antigravity/scratch/piano-arranger/src python3 -m piano_arranger build \
-  work/<song>_leadsheet.json \
-  --spec work/<song>_spec.json \
-  --expected-duration <source_seconds> \
-  -o out/<song>.musicxml \
-  --render mscz,pdf,mp3
-```
-
-Inspect the rendered PDF (`read_file` on `out/<song>.pdf`) to check for clipped titles/expressions, clean beaming, readable notation, and dynamic balance, then share clickable links to `.mscz`, `.pdf`, `.mp3`, `.musicxml`, and `.mid`.
+- Inspect the rendered PDF (`read_file` on `out/<song>.pdf`) and listen to `out/<song>.mp3`, then share clickable links to `.mscz`, `.pdf`, `.mp3`, `.musicxml`, and `.mid`.

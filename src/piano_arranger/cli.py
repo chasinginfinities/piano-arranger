@@ -9,13 +9,21 @@ from pathlib import Path
 from typing import List, Optional
 
 from .arranger import create_arrangement_plan, realize_arrangement
-from .audio.pipeline import AudioIngestOptions, get_audio_tool_status, ingest_audio
+from .audio.pipeline import (
+    AudioIngestOptions,
+    extract_audio_transcription,
+    get_audio_tool_status,
+    ingest_audio,
+)
+from .audio.quantize import QuantizeOptions, quantize_leadsheet, quantize_transcription
 from .audio.sources import is_audio_source
+from .audio.transcription import RawTranscription
 from .critic import critique_score
 from .midi_io import load_midi_leadsheet, write_leadsheet_midi, write_score_midi
 from .models import ArrangementSpec, LeadSheet, TimeSignature
 from .musescore import get_musescore_status, render_with_musescore
 from .musicxml_io import load_musicxml_leadsheet, write_musicxml
+from .preview import build_leadsheet_preview_score
 from .styles import list_styles
 from .theory import midi_to_note_name, parse_key
 
@@ -54,10 +62,16 @@ def _audio_opts_from_args(args: argparse.Namespace) -> AudioIngestOptions:
         tempo_bpm=getattr(args, "tempo", None),
         key=getattr(args, "source_key", None),
         quantize_grid=float(getattr(args, "grid", 0.25) or 0.25),
+        quantize_mode=str(getattr(args, "quantize_mode", "smart") or "smart"),
+        vocal_lag=str(getattr(args, "vocal_lag", "auto") or "auto"),
+        beat_backend=str(getattr(args, "beat_backend", "auto") or "auto"),
+        preserve_rubato_tempo=bool(getattr(args, "preserve_rubato", False)),
         backend=str(getattr(args, "backend", "auto") or "auto"),
         use_stems=use_stems,
         vocal_tracker=str(getattr(args, "vocal_tracker", "auto") or "auto"),
         stems_dir=getattr(args, "stems_dir", None),
+        raw_out=getattr(args, "save_raw", None),
+        beats_out=getattr(args, "save_beats", None),
         title=getattr(args, "title", None),
     )
 
@@ -107,6 +121,172 @@ def _cmd_audio_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_extract(args: argparse.Namespace) -> int:
+    opts = _audio_opts_from_args(args)
+    opts.raw_out = args.output
+    opts.beats_out = args.beats_out
+    result = extract_audio_transcription(args.source, options=opts)
+    raw = result.raw
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "output": args.output,
+                    "beats_out": args.beats_out,
+                    "source_kind": result.source_kind,
+                    "stems_used": result.stems_used,
+                    "vocal_tracker_used": result.vocal_tracker_used,
+                    "beat_tracker_used": raw.beat_grid.tracker_used,
+                    "duration_sec": result.duration_sec,
+                    "vocal_notes_count": len(raw.vocal_notes),
+                    "instrumental_notes_count": len(raw.instrumental_notes),
+                    "measures": raw.num_measures,
+                    "tempo_bpm": raw.beat_grid.tempo_bpm,
+                    "key": raw.key,
+                    "notes": result.notes,
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    for note in result.notes:
+        print(f"[extract] {note}")
+    if args.output:
+        print(f"RawTranscription JSON: {args.output}")
+    if args.beats_out:
+        print(f"Elastic BeatGrid JSON: {args.beats_out}")
+    print(
+        f"Summary: {raw.title} | {raw.key} | {raw.time_signature} | "
+        f"{raw.beat_grid.tempo_bpm:.1f} BPM ({raw.beat_grid.tracker_used}) | "
+        f"{raw.num_measures} bars | {len(raw.vocal_notes)} vocal notes"
+    )
+    return 0
+
+
+def _cmd_quantize(args: argparse.Namespace) -> int:
+    src_path = Path(args.input)
+    q_opts = QuantizeOptions(
+        mode=args.mode,
+        fine_grid=float(args.grid),
+        vocal_lag_mode=str(args.vocal_lag),
+        scoop_max_beats=float(args.scoop_max),
+        legato_fill_gap=float(args.legato_gap),
+        preserve_rubato_tempo=bool(args.preserve_rubato),
+    )
+
+    ext = src_path.suffix.lower()
+    if ext == ".json":
+        payload = json.loads(src_path.read_text(encoding="utf-8"))
+        if payload.get("kind") == "raw_transcription" or "beat_grid" in payload:
+            raw = RawTranscription.from_dict(payload)
+            q_res = quantize_transcription(raw, options=q_opts)
+            input_kind = "raw_transcription"
+        else:
+            lead_in = LeadSheet.from_dict(payload)
+            q_res = quantize_leadsheet(lead_in, options=q_opts)
+            input_kind = "leadsheet"
+    elif ext in (".mid", ".midi"):
+        lead_in = load_midi_leadsheet(src_path, quantize_grid=0.125)
+        q_res = quantize_leadsheet(lead_in, options=q_opts)
+        input_kind = "midi"
+    elif ext in (".musicxml", ".xml", ".mxl"):
+        lead_in = load_musicxml_leadsheet(src_path)
+        q_res = quantize_leadsheet(lead_in, options=q_opts)
+        input_kind = "musicxml"
+    else:
+        raise ValueError(f"Unsupported quantize input {args.input!r}. Pass raw_transcription.json, leadsheet.json, .mid, or .musicxml.")
+
+    lead = q_res.leadsheet
+    rep = q_res.report
+
+    if args.output:
+        out = Path(args.output)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(lead.to_dict(), indent=2), encoding="utf-8")
+
+    if args.save_midi:
+        write_leadsheet_midi(lead, args.save_midi)
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "input_kind": input_kind,
+                    "output": args.output,
+                    "midi": args.save_midi,
+                    "quantize_report": rep.to_dict(),
+                    "leadsheet": lead.to_dict(),
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    print(
+        f"[quantize] mode={rep.mode} grid={rep.effective_grid:g} | "
+        f"lag={rep.estimated_global_lag_beats:+.3f}q ({rep.estimated_global_lag_ms:+.0f}ms) | "
+        f"scoops_absorbed={rep.scoops_absorbed} | "
+        f"offbeat_16ths={rep.offbeat_sixteenths_before}->{rep.offbeat_sixteenths_after} | "
+        f"avg_shift={rep.mean_onset_shift_ms:.0f}ms | notes={rep.total_notes}"
+    )
+    if args.output:
+        print(f"Clean LeadSheet JSON: {args.output}")
+    if args.save_midi:
+        print(f"Quantized MIDI:       {args.save_midi}")
+    return 0
+
+
+def _cmd_preview(args: argparse.Namespace) -> int:
+    lead = load_leadsheet(args.input, audio_options=_audio_opts_from_args(args))
+    score = build_leadsheet_preview_score(lead)
+
+    out_xml = Path(args.output)
+    write_musicxml(score, out_xml, include_chord_symbols=True)
+    actual_midi = Path(args.midi) if args.midi else out_xml.with_suffix(".mid")
+    write_score_midi(score, actual_midi)
+
+    render_exts = [e for e in (args.render or "").split(",") if e.strip()]
+    rendered: List[str] = []
+    render_warnings: List[str] = []
+    for ext in render_exts:
+        clean_ext = ext.strip().lstrip(".")
+        if not clean_ext:
+            continue
+        target = out_xml.with_suffix(f".{clean_ext}")
+        try:
+            render_with_musescore(out_xml, target)
+            rendered.append(str(target))
+        except Exception as exc:
+            render_warnings.append(f"{clean_ext}: {exc}")
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "musicxml": str(out_xml),
+                    "midi": str(actual_midi),
+                    "rendered": rendered,
+                    "render_warnings": render_warnings,
+                    "measures": len(score.measures),
+                    "key": score.key,
+                    "tempo_bpm": score.tempo_bpm,
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    print(f"Lead Sheet Preview MusicXML: {out_xml}")
+    print(f"Lead Sheet Preview MIDI:     {actual_midi}")
+    for r in rendered:
+        print(f"Rendered:                    {r}")
+    for w in render_warnings:
+        print(f"Render note:                 {w}")
+    return 0
+
+
 def _cmd_ingest(args: argparse.Namespace) -> int:
     opts = _audio_opts_from_args(args)
     result = ingest_audio(args.source, options=opts)
@@ -126,10 +306,13 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
                 {
                     "output": args.output,
                     "midi": args.save_midi,
+                    "raw_out": opts.raw_out,
+                    "beats_out": opts.beats_out,
                     "source_kind": result.source_kind,
                     "backend_used": result.backend_used,
                     "stems_used": result.stems_used,
                     "duration_sec": result.duration_sec,
+                    "quantize_report": result.quantize_report.to_dict() if result.quantize_report else None,
                     "notes": result.notes,
                     "leadsheet": lead.to_dict(),
                 },
@@ -378,6 +561,10 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--source-key", default=None, help="Optional known source key override for audio")
         sp.add_argument("--source-meter", default=None, help="Optional source meter for audio (default: 4/4)")
         sp.add_argument("--grid", type=float, default=0.25, help="Audio melody quantization grid in beats (default: 0.25)")
+        sp.add_argument("--quantize-mode", default="smart", choices=["smart", "strict", "nearest"], help="Rubato quantization mode (default: smart)")
+        sp.add_argument("--vocal-lag", default="auto", help="Vocal lag compensation in beats: auto, none, or float (default: auto)")
+        sp.add_argument("--beat-backend", default="auto", choices=["auto", "librosa", "dsp_dp", "uniform"], help="Elastic beat tracking backend")
+        sp.add_argument("--preserve-rubato", action="store_true", help="Write local rubato tempo markers onto measures")
         sp.add_argument("--backend", default="auto", choices=["auto", "dsp", "basic-pitch"])
         sp.add_argument("--vocal-tracker", default="auto", choices=["auto", "pyin", "yin", "skyline"])
         sp.add_argument("--stems", dest="stems", action="store_true", default=None, help="Force Demucs stem separation")
@@ -393,9 +580,41 @@ def build_parser() -> argparse.ArgumentParser:
     s_ast.add_argument("--json", action="store_true")
     s_ast.set_defaults(func=_cmd_audio_status)
 
-    s_ing = sub.add_parser("ingest", help="Extract a symbolic LeadSheet JSON (and optional MIDI) from audio or URL.")
+    s_ext = sub.add_parser("extract", help="Stages 1-3: Acquire audio, separate stems, track elastic beats, and save unquantized RawTranscription JSON.")
+    s_ext.add_argument("source", help="Local audio (.mp3/.m4a/.wav/.flac), YouTube URL, or Spotify track URL")
+    s_ext.add_argument("-o", "--output", required=True, help="Write Stage-3 raw_transcription.json")
+    s_ext.add_argument("--beats-out", default=None, help="Also save Stage-2 elastic BeatGrid JSON (beats.json)")
+    add_audio_flags(s_ext)
+    s_ext.add_argument("--json", action="store_true")
+    s_ext.set_defaults(func=_cmd_extract)
+
+    s_q = sub.add_parser("quantize", help="Stage 4: Rubato-aware smart quantization (raw_transcription.json or leadsheet.json -> clean LeadSheet JSON).")
+    s_q.add_argument("input", help="Path to raw_transcription.json, leadsheet.json, .mid, or .musicxml")
+    s_q.add_argument("-o", "--output", required=True, help="Write clean LeadSheet JSON")
+    s_q.add_argument("--mode", default="smart", choices=["smart", "strict", "nearest"], help="Quantization mode (default: smart)")
+    s_q.add_argument("--grid", type=float, default=0.25, help="Finest allowed grid in beats (0.25 for smart, 0.5 for strict)")
+    s_q.add_argument("--vocal-lag", default="auto", help="Vocal lag compensation: auto, none, or numeric beats")
+    s_q.add_argument("--scoop-max", type=float, default=0.22, help="Max beats for vocal scoop absorption (default: 0.22)")
+    s_q.add_argument("--legato-gap", type=float, default=0.25, help="Max gap in beats closed inside phrases (default: 0.25)")
+    s_q.add_argument("--preserve-rubato", action="store_true", help="Attach local rubato tempo changes to measures")
+    s_q.add_argument("--save-midi", default=None, help="Also save quantized LeadSheet as MIDI")
+    s_q.add_argument("--json", action="store_true")
+    s_q.set_defaults(func=_cmd_quantize)
+
+    s_prev = sub.add_parser("preview", help="Stage 4 Checkpoint: Render a bare Lead Sheet preview (exact melody + simple quiet block chords + chord symbols).")
+    s_prev.add_argument("input", help="Lead sheet (.json, .mid, .musicxml, .mxl), audio file, or URL")
+    s_prev.add_argument("-o", "--output", required=True, help="Output preview .musicxml path")
+    s_prev.add_argument("--midi", default=None, help="Optional output .mid path")
+    s_prev.add_argument("--render", default=None, help="Comma-separated MuseScore outputs e.g. pdf,mp3,mscz")
+    add_audio_flags(s_prev)
+    s_prev.add_argument("--json", action="store_true")
+    s_prev.set_defaults(func=_cmd_preview)
+
+    s_ing = sub.add_parser("ingest", help="Convenience Stages 1-4: Extract & smart-quantize a symbolic LeadSheet JSON from audio or URL.")
     s_ing.add_argument("source", help="Local audio (.mp3/.m4a/.wav/.flac), YouTube URL, or Spotify track URL")
     s_ing.add_argument("-o", "--output", help="Write extracted LeadSheet JSON to file")
+    s_ing.add_argument("--save-raw", default=None, help="Also save Stage-3 unquantized raw_transcription.json")
+    s_ing.add_argument("--save-beats", default=None, help="Also save Stage-2 elastic BeatGrid JSON (beats.json)")
     s_ing.add_argument("--save-midi", default=None, help="Also save extracted LeadSheet as MIDI")
     add_audio_flags(s_ing)
     s_ing.add_argument("--json", action="store_true")
