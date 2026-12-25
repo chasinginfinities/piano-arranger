@@ -7,9 +7,20 @@ dist/
 build/
 .pytest_cache/
 .DS_Store
+
+# Arrangements, downloaded media, separated stems, and intermediate pipeline artifacts
 out/
+work/
 *.mscz
+*.musicxml
+*.mxl
+*.mid
+!examples/*.mid
 *.mp3
+*.m4a
 *.wav
+*.flac
+*.aac
+*.ogg
 *.pdf
 *.png
