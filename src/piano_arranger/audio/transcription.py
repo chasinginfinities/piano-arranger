@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from ..models import TimeSignature
 from ..theory import estimate_key_from_pitches, parse_key
-from .beats import BeatGrid, track_elastic_beats
+from .beats import BeatGrid, align_beat_grid_to_downbeats, track_elastic_beats
 from .dsp import (
     FrameFeatures,
     _cosine_similarity,
@@ -287,10 +287,15 @@ def extract_raw_transcription(
         samples, sample_rate, tempo_override=tempo_override, backend=beat_backend
     )
 
-    # 2. Spectral features for key, beat-synced harmony, and instrumental skyline fallback
+    # 2. Spectral features for key, harmonic-flux downbeat alignment, chords, and skyline fallback
     harmony_feats = extract_stft_features(samples, sample_rate)
     bass_feats = extract_stft_features(bass_samples, sample_rate) if bass_samples is not None else harmony_feats
     inst_feats = harmony_feats
+
+    measure_q = ts.measure_quarters
+    beat_grid, downbeat_shift_q = align_beat_grid_to_downbeats(
+        beat_grid, harmony_feats, measure_quarters=measure_q
+    )
 
     if key_override:
         key_info = parse_key(key_override)
@@ -308,7 +313,6 @@ def extract_raw_transcription(
             active_end_sec = min(total_sec, f.time_sec + 0.35)
             break
 
-    measure_q = ts.measure_quarters
     active_end_q = max(measure_q * 0.5, beat_grid.sec_to_quarter(active_end_sec))
     num_measures = max(1, int(round(active_end_q / measure_q)))
 
@@ -422,5 +426,6 @@ def extract_raw_transcription(
             "beat_tracker": beat_grid.tracker_used,
             "beat_count": len(beat_grid.beat_times),
             "tempo_bpm": beat_grid.tempo_bpm,
+            "downbeat_flux_shift_q": downbeat_shift_q,
         },
     )

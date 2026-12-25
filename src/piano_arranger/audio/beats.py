@@ -379,3 +379,81 @@ def track_elastic_beats(
         tracker_used=tracker_used,
         local_tempos=local_tempos,
     )
+
+
+def align_beat_grid_to_downbeats(
+    grid: BeatGrid,
+    harmony_feats: Sequence[Any],
+    measure_quarters: float,
+    min_bars: int = 8,
+    min_flux_ratio: float = 1.35,
+) -> Tuple[BeatGrid, float]:
+    """Align BeatGrid barline phase (0.0, 0.5, 1.0, ...) to accompaniment harmonic-change flux.
+
+    Detects when an elastic beat tracker locked half a beat off (+0.5q) or onto a
+    non-downbeat beat (e.g. beat 2 or 3 in 3/4) by comparing chroma cosine-distance
+    across candidate barline boundaries. Returns (aligned_grid, applied_shift_quarters).
+    """
+    if len(grid.beat_times) < int(measure_quarters * min_bars) or len(harmony_feats) < 16:
+        return grid, 0.0
+
+    feat_times = [f.time_sec for f in harmony_feats]
+
+    def chroma_flux_at(t_sec: float) -> float:
+        idx = bisect.bisect_left(feat_times, t_sec)
+        lo = max(0, idx - 4)
+        hi = min(len(harmony_feats), idx + 4)
+        if idx - lo < 2 or hi - idx < 2:
+            return 0.0
+        before = [0.0] * 12
+        after = [0.0] * 12
+        for f in harmony_feats[lo:idx]:
+            for pc in range(12):
+                before[pc] += f.chroma[pc]
+        for f in harmony_feats[idx:hi]:
+            for pc in range(12):
+                after[pc] += f.chroma[pc]
+        nb = math.sqrt(sum(x * x for x in before))
+        na = math.sqrt(sum(x * x for x in after))
+        if nb <= 1e-8 or na <= 1e-8:
+            return 0.0
+        cos_sim = sum(x * y for x, y in zip(before, after)) / (nb * na)
+        return max(0.0, 1.0 - cos_sim)
+
+    num_bars = min(64, int((len(grid.beat_times) - 1) * grid.beat_quarters // measure_quarters))
+    if num_bars < min_bars:
+        return grid, 0.0
+
+    steps = max(2, int(round(measure_quarters * 2)))  # 0.5-beat resolution across 1 measure
+    flux_by_phase: Dict[float, float] = {}
+    for s in range(steps):
+        delta_q = round(s * 0.5, 2)
+        vals = [chroma_flux_at(grid.quarter_to_sec(b * measure_quarters + delta_q)) for b in range(num_bars)]
+        flux_by_phase[delta_q] = sum(vals) / max(1, len(vals))
+
+    base_flux = flux_by_phase.get(0.0, 0.0)
+    best_delta, best_flux = max(flux_by_phase.items(), key=lambda kv: kv[1])
+    if best_delta == 0.0 or best_flux < max(0.015, base_flux * min_flux_ratio):
+        return grid, 0.0
+
+    # Shift every beat timestamp forward by best_delta quarter-notes along the elastic curve
+    total_q = (len(grid.beat_times) - 1) * grid.beat_quarters
+    shifted_times: List[float] = []
+    q = best_delta
+    while q <= total_q + 1e-4:
+        shifted_times.append(round(grid.quarter_to_sec(q), 4))
+        q += grid.beat_quarters
+
+    if len(shifted_times) < 2:
+        return grid, 0.0
+
+    local_tempos = _compute_local_tempos(shifted_times, grid.beat_quarters, grid.tempo_bpm)
+    aligned = BeatGrid(
+        beat_times=shifted_times,
+        tempo_bpm=grid.tempo_bpm,
+        beat_quarters=grid.beat_quarters,
+        tracker_used=grid.tracker_used,
+        local_tempos=local_tempos,
+    )
+    return aligned, best_delta
+

@@ -1,6 +1,6 @@
 """Staged Audio Ingestion Pipeline: Acquire -> Stems + Elastic Beats -> Raw Extract -> Smart Quantize -> LeadSheet."""
 
-from .beats import BeatGrid, track_elastic_beats
+from .beats import BeatGrid, align_beat_grid_to_downbeats, track_elastic_beats
 from .pipeline import (
     AudioExtractResult,
     AudioIngestOptions,
@@ -11,9 +11,11 @@ from .pipeline import (
     ingest_audio,
 )
 from .quantize import (
+    PhaseIssue,
     QuantizeOptions,
     QuantizeReport,
     QuantizeResult,
+    audit_phase_alignment,
     quantize_leadsheet,
     quantize_transcription,
 )
@@ -25,12 +27,15 @@ __all__ = [
     "AudioIngestResult",
     "AudioToolStatus",
     "BeatGrid",
+    "PhaseIssue",
     "QuantizeOptions",
     "QuantizeReport",
     "QuantizeResult",
     "RawChordSegment",
     "RawNote",
     "RawTranscription",
+    "align_beat_grid_to_downbeats",
+    "audit_phase_alignment",
     "extract_audio_transcription",
     "extract_raw_transcription",
     "get_audio_tool_status",

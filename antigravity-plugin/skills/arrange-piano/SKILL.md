@@ -76,9 +76,12 @@ Stage 6:   audit/render Playability + pacing critic -> MuseScore 4 .{mscz,pdf,mp
    - `--mode smart` (default): Vocal lag compensation + vocal pitch-scoop absorption + metrically weighted 1D Viterbi quantization (eliminates rubato 16th-note stutters while preserving real fast ornaments).
    - `--mode strict`: Forces clean eighth/quarter-note grid (`0.5` beats)—ideal for lyrical waltzes and ballads.
    - You can also re-quantize an existing `leadsheet.json` or rubato `.mid` directly with `piano-arranger quantize`.
-3. **★ Lead Sheet Checkpoint (Verify BEFORE Styling!):**
-   Render a bare, zero-ornament preview (exact melody + quiet block chords + chord symbols):
+3. **★ Lead Sheet Checkpoint (Verify Phase, Melody & Chords BEFORE Styling!):**
+   Run the harmonic & motif phase-drift auditor (catches half-beat / full-beat shifts automatically) and render a bare, zero-ornament preview (exact melody + quiet block chords + chord symbols):
    ```bash
+   piano-arranger audit-phase work/<song>/leadsheet.json
+   # Auto-fix high-confidence half-beat/beat drift if flagged:
+   piano-arranger audit-phase work/<song>/leadsheet.json --fix -o work/<song>/leadsheet.json
    piano-arranger preview work/<song>/leadsheet.json \
      -o work/<song>/leadsheet_preview.musicxml \
      --render pdf,mp3

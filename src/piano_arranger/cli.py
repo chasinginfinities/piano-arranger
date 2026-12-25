@@ -15,7 +15,13 @@ from .audio.pipeline import (
     get_audio_tool_status,
     ingest_audio,
 )
-from .audio.quantize import QuantizeOptions, quantize_leadsheet, quantize_transcription
+from .audio.quantize import (
+    QuantizeOptions,
+    _apply_phase_fixes,
+    audit_phase_alignment,
+    quantize_leadsheet,
+    quantize_transcription,
+)
 from .audio.sources import is_audio_source
 from .audio.transcription import RawTranscription
 from .critic import critique_score
@@ -173,6 +179,8 @@ def _cmd_quantize(args: argparse.Namespace) -> int:
         vocal_lag_mode=str(args.vocal_lag),
         scoop_max_beats=float(args.scoop_max),
         legato_fill_gap=float(args.legato_gap),
+        align_harmony=not bool(args.no_align_harmony),
+        auto_fix_phase=bool(args.fix_phase),
         preserve_rubato_tempo=bool(args.preserve_rubato),
     )
 
@@ -229,12 +237,56 @@ def _cmd_quantize(args: argparse.Namespace) -> int:
         f"lag={rep.estimated_global_lag_beats:+.3f}q ({rep.estimated_global_lag_ms:+.0f}ms) | "
         f"scoops_absorbed={rep.scoops_absorbed} | "
         f"offbeat_16ths={rep.offbeat_sixteenths_before}->{rep.offbeat_sixteenths_after} | "
-        f"avg_shift={rep.mean_onset_shift_ms:.0f}ms | notes={rep.total_notes}"
+        f"avg_shift={rep.mean_onset_shift_ms:.0f}ms | phase_fixes={rep.phase_fixes_applied} | notes={rep.total_notes}"
     )
+    if rep.phase_issues:
+        print(f"Phase alignment warnings ({len(rep.phase_issues)}):")
+        for pi in rep.phase_issues:
+            print(f"  [{pi.code}] conf={pi.confidence:.2f} | {pi.message}")
     if args.output:
         print(f"Clean LeadSheet JSON: {args.output}")
     if args.save_midi:
         print(f"Quantized MIDI:       {args.save_midi}")
+    return 0
+
+
+def _cmd_audit_phase(args: argparse.Namespace) -> int:
+    lead = load_leadsheet(args.input, audio_options=_audio_opts_from_args(args))
+    issues = audit_phase_alignment(lead)
+    fixes_applied = 0
+    if args.fix and issues:
+        lead, fixes_applied = _apply_phase_fixes(lead, issues, eff_grid=float(args.grid))
+        issues = audit_phase_alignment(lead)
+        if args.output:
+            out = Path(args.output)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(json.dumps(lead.to_dict(), indent=2), encoding="utf-8")
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "input": args.input,
+                    "output": args.output if args.fix else None,
+                    "fixes_applied": fixes_applied,
+                    "issues_count": len(issues),
+                    "issues": [i.to_dict() for i in issues],
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    if fixes_applied:
+        print(f"[audit-phase] Applied {fixes_applied} high-confidence phase fix(es).")
+        if args.output:
+            print(f"Fixed LeadSheet JSON: {args.output}")
+    if not issues:
+        print("[audit-phase] PASS: 0 half-beat / beat phase drift issues detected.")
+    else:
+        print(f"[audit-phase] Found {len(issues)} potential phase shift(s):")
+        for pi in issues:
+            print(f"  [{pi.code}] conf={pi.confidence:.2f} | {pi.message}")
     return 0
 
 
@@ -596,10 +648,20 @@ def build_parser() -> argparse.ArgumentParser:
     s_q.add_argument("--vocal-lag", default="auto", help="Vocal lag compensation: auto, none, or numeric beats")
     s_q.add_argument("--scoop-max", type=float, default=0.22, help="Max beats for vocal scoop absorption (default: 0.22)")
     s_q.add_argument("--legato-gap", type=float, default=0.25, help="Max gap in beats closed inside phrases (default: 0.25)")
+    s_q.add_argument("--no-align-harmony", action="store_true", help="Disable chord-tone downbeat attraction during snapping")
+    s_q.add_argument("--fix-phase", action="store_true", help="Auto-apply high-confidence half-beat/beat phrase phase fixes")
     s_q.add_argument("--preserve-rubato", action="store_true", help="Attach local rubato tempo changes to measures")
     s_q.add_argument("--save-midi", default=None, help="Also save quantized LeadSheet as MIDI")
     s_q.add_argument("--json", action="store_true")
     s_q.set_defaults(func=_cmd_quantize)
+
+    s_ap = sub.add_parser("audit-phase", help="Detect (and optionally fix) half-beat / beat phase shifts in a LeadSheet.")
+    s_ap.add_argument("input", help="Lead sheet (.json, .mid, .musicxml, .mxl)")
+    s_ap.add_argument("--fix", action="store_true", help="Auto-apply high-confidence phase shift fixes")
+    s_ap.add_argument("-o", "--output", default=None, help="Output path for fixed LeadSheet JSON (used with --fix)")
+    add_audio_flags(s_ap)
+    s_ap.add_argument("--json", action="store_true")
+    s_ap.set_defaults(func=_cmd_audit_phase)
 
     s_prev = sub.add_parser("preview", help="Stage 4 Checkpoint: Render a bare Lead Sheet preview (exact melody + simple quiet block chords + chord symbols).")
     s_prev.add_argument("input", help="Lead sheet (.json, .mid, .musicxml, .mxl), audio file, or URL")

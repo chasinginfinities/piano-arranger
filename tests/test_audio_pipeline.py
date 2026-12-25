@@ -355,6 +355,86 @@ class TestAudioPipeline(unittest.TestCase):
             self.assertTrue(prev_xml.is_file())
             self.assertTrue(prev_xml.with_suffix(".mid").is_file())
 
+    def test_phase_auditor_and_chord_aware_quantizer_fix_half_beat_drift(self) -> None:
+        from piano_arranger.audio.beats import BeatGrid
+        from piano_arranger.audio.quantize import (
+            QuantizeOptions,
+            audit_phase_alignment,
+            quantize_leadsheet,
+            quantize_transcription,
+        )
+        from piano_arranger.audio.transcription import RawChordSegment, RawNote, RawTranscription
+        from piano_arranger.models import ChordEvent, MeasureLead, MelodyNote, TimeSignature
+
+        # 1. Chord-aware Viterbi snaps an anticipated defining chord tone (B4 at 2.78 before Abm)
+        #    onto beat 1 (3.0 = bar 2 beat 0.0) instead of stranding it in bar 1!
+        raw = RawTranscription(
+            title="Chord Magnet Test",
+            key="Eb major",
+            time_signature=TimeSignature(3, 4),
+            duration_sec=4.0,
+            num_measures=2,
+            beat_grid=BeatGrid.uniform(108.0, 4.0),
+            vocal_notes=[
+                RawNote(72, 0.0, 0.27, 0.00, 0.48, 80, 0.95),  # C5 on Abmaj7
+                RawNote(75, 0.28, 0.55, 0.50, 0.98, 80, 0.95),  # Eb5
+                RawNote(77, 0.56, 0.82, 1.00, 1.48, 80, 0.95),  # F5
+                RawNote(79, 0.83, 1.10, 1.50, 1.98, 80, 0.95),  # G5
+                RawNote(77, 1.11, 1.38, 2.00, 2.45, 80, 0.95),  # F5
+                RawNote(71, 1.54, 1.85, 2.78, 3.45, 80, 0.95),  # B4 anticipated -0.22q before Abm!
+                RawNote(75, 1.95, 2.22, 3.52, 3.98, 80, 0.95),  # Eb5
+            ],
+            chords=[
+                RawChordSegment(measure=1, offset_q=0.0, symbol="Abmaj7"),
+                RawChordSegment(measure=2, offset_q=0.0, symbol="Abm"),
+            ],
+            stems_used=True,
+            vocal_tracker_used="pyin",
+        )
+        q_res = quantize_transcription(raw, options=QuantizeOptions(mode="smart", vocal_lag_mode="none", align_harmony=True))
+        self.assertEqual(q_res.leadsheet.measures[1].melody[0].pitch, 71)
+        self.assertEqual(q_res.leadsheet.measures[1].melody[0].offset, 0.0)
+
+        # 2. Phase auditor detects BOTH a half-beat clash (A5 on Bb7 -> Bb5 at 0.5) AND a +0.5q motif shift
+        shifted = LeadSheet(
+            title="Half-Beat Shift Test",
+            key="Eb major",
+            tempo_bpm=108.0,
+            time_signature=TimeSignature(3, 4),
+            measures=[
+                MeasureLead(1, [ChordEvent("Abmaj7")], [MelodyNote(72, 0.0, 0.5), MelodyNote(75, 0.5, 0.5), MelodyNote(77, 1.0, 0.5), MelodyNote(79, 1.5, 0.5), MelodyNote(77, 2.0, 0.5), MelodyNote(75, 2.5, 0.5)]),
+                MeasureLead(2, [ChordEvent("Abm")], [MelodyNote(71, 0.0, 0.5), MelodyNote(75, 0.5, 0.5), MelodyNote(77, 1.0, 0.5), MelodyNote(79, 1.5, 0.5), MelodyNote(77, 2.0, 0.5), MelodyNote(75, 2.5, 0.5)]),
+                # Bar 3: recurring motif shifted +0.5 beats late!
+                MeasureLead(3, [ChordEvent("Eb/G")], [MelodyNote(75, 0.0, 0.5), MelodyNote(70, 0.5, 0.5), MelodyNote(75, 1.0, 0.5), MelodyNote(77, 1.5, 0.5), MelodyNote(79, 2.0, 0.5), MelodyNote(77, 2.5, 0.5)]),
+                # Bar 4: A5 (maj7 clash!) on beat 1 of Bb7 while root Bb5 is half a beat late at 0.5!
+                MeasureLead(4, [ChordEvent("Bb7")], [MelodyNote(81, 0.0, 0.5), MelodyNote(82, 0.5, 2.5)]),
+            ],
+        )
+        issues = audit_phase_alignment(shifted)
+        codes = {i.code for i in issues}
+        self.assertIn("DOWNBEAT_PHASE_SHIFT", codes)
+        self.assertIn("MOTIF_PHASE_MISMATCH", codes)
+
+        fixed_res = quantize_leadsheet(shifted, options=QuantizeOptions(mode="strict", auto_fix_phase=True))
+        self.assertGreaterEqual(fixed_res.report.phase_fixes_applied, 2)
+        self.assertEqual(fixed_res.leadsheet.measures[3].melody[0].pitch, 82)  # Bb5 snapped cleanly onto beat 1!
+        self.assertEqual(fixed_res.leadsheet.measures[3].melody[0].offset, 0.0)
+        self.assertEqual(fixed_res.report.phase_issues, [])
+
+        # 3. Verify `audit-phase` CLI subcommand
+        with tempfile.TemporaryDirectory() as tmp:
+            lp = Path(tmp) / "shifted.json"
+            fp = Path(tmp) / "fixed.json"
+            lp.write_text(json.dumps(shifted.to_dict()), encoding="utf-8")
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli_main(["audit-phase", str(lp), "--fix", "-o", str(fp), "--grid", "0.5", "--json"])
+            self.assertEqual(rc, 0)
+            out_data = json.loads(buf.getvalue())
+            self.assertGreaterEqual(out_data["fixes_applied"], 2)
+            self.assertEqual(out_data["issues_count"], 0)
+            self.assertTrue(fp.is_file())
+
     def test_audio_status_command(self) -> None:
         st = get_audio_tool_status()
         self.assertIsInstance(st.can_decode_local_audio, bool)

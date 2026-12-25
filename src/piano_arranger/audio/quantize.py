@@ -1,23 +1,25 @@
-"""Stage-4 rubato-aware metrical quantization & melodic cleanup (`RawTranscription` / `LeadSheet` -> `LeadSheet`).
+"""Stage-4 rubato-aware metrical quantization, chord-aware alignment & phase-drift auditing.
 
-Solves the classic transcription problem where natural singer rubato (behind-the-beat
-phrasing, breath pauses, pitch scoops) gets frozen into jagged 16th-note stutters
-by naive nearest-tick snapping:
+Solves BOTH fine-grained rubato jitter AND half-beat / one-beat phase drift:
 
 1. Vocal lag estimation & compensation (global + gentle local phrase centering)
 2. Vocal pitch scoop / glide absorption (< 0.22 beats stepping into a longer target)
-3. Metrically weighted 1D Viterbi (DP) onset quantization across phrases — strongly
-   preferring beats and eighth notes over off-eighth 16ths unless genuinely fast
-4. Legato consonant-gap closure and clean barline splitting
+3. Chord-aware, metrically weighted 1D Viterbi (DP) onset quantization — uses chord
+   changes as harmonic magnets so beat-1 chord tones anticipated by -0.25q or dragged
+   by +0.20q snap cleanly onto beat 1 instead of drifting half a beat off
+4. Harmonic-downbeat & cross-section motif phase-drift auditor (`audit_phase_alignment`)
+   + optional automatic phrase phase correction (`--fix-phase`)
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import asdict, dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from collections import Counter, defaultdict
+from dataclasses import asdict, dataclass, field
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..models import ChordEvent, LeadSheet, MeasureLead, MelodyNote
+from ..theory import ParsedChord, parse_chord
 from .transcription import RawNote, RawTranscription
 
 
@@ -53,14 +55,55 @@ def _metrical_slot_penalty(
     penalty_eighth: float,
 ) -> float:
     """Lower penalty = stronger metrical position (beat < eighth < off-eighth 16th)."""
-    # Exact quarter beat (0.0, 1.0, 2.0, ...)
     if abs(g - round(g)) < 1e-3:
         return 0.0
-    # Exact eighth beat (0.5, 1.5, 2.5, ...)
     if abs(g * 2.0 - round(g * 2.0)) < 1e-3:
         return penalty_eighth
-    # Off-eighth 16th (0.25, 0.75, ...) or finer
     return penalty_16th_short if raw_dur <= short_16th_threshold else penalty_16th
+
+
+def _chord_tone_fit(
+    pitch: int,
+    chord: Optional[ParsedChord],
+    prev_chord: Optional[ParsedChord] = None,
+) -> float:
+    """Score how well a melody pitch fits a downbeat chord (higher = better)."""
+    if chord is None:
+        return 0.0
+    pc = pitch % 12
+    if pc in chord.pitch_classes:
+        # Newly introduced defining tone (e.g. B on Abm, A on Gbdim7, Bb on Bb7) gets extra weight!
+        is_fresh = prev_chord is not None and pc not in prev_chord.pitch_classes
+        return 3.0 if is_fresh else 2.0
+
+    # Gentle jazz/romantic tensions: major 9th (+2) and major 13th (+9) on non-diminished chords
+    iv = (pc - chord.root_pc) % 12
+    if chord.quality not in ("dim", "dim7", "hdim7") and iv in (2, 9):
+        return 0.4
+
+    # Harsh semitone clash against chord root or 3rd (e.g. A natural on Bb7, F on Gbdim7)
+    clash_pcs = {
+        (chord.root_pc - 1) % 12,
+        (chord.root_pc + 1) % 12,
+    }
+    if pc in clash_pcs:
+        return -2.6
+    return -1.8
+
+
+@dataclass
+class PhaseIssue:
+    """A detected half-beat or full-beat rhythmic phase drift in a bar or phrase."""
+
+    measure: int  # 1-indexed start bar
+    end_measure: int  # 1-indexed end bar (inclusive)
+    code: str  # "DOWNBEAT_PHASE_SHIFT" or "MOTIF_PHASE_MISMATCH"
+    suggested_shift_beats: float  # Shift to apply to melody onsets (e.g. -0.5 or -1.0)
+    confidence: float  # 0.0..1.0
+    message: str
+
+    def to_dict(self) -> Dict[str, object]:
+        return asdict(self)
 
 
 @dataclass
@@ -78,12 +121,14 @@ class QuantizeOptions:
     metrical_penalty_16th_short: float = 0.07
     short_16th_threshold: float = 0.30
     metrical_penalty_eighth: float = 0.025
+    align_harmony: bool = True  # Use chord changes as harmonic magnets during Viterbi snapping
+    auto_fix_phase: bool = False  # Automatically apply high-confidence phrase/motif half-beat shifts
     preserve_rubato_tempo: bool = False  # Write section-level rubato BPM markers onto MeasureLead
 
 
 @dataclass
 class QuantizeReport:
-    """Audit metrics showing exactly what Stage-4 quantization fixed."""
+    """Audit metrics showing exactly what Stage-4 quantization fixed and any remaining phase warnings."""
 
     mode: str
     effective_grid: float
@@ -96,6 +141,8 @@ class QuantizeReport:
     mean_onset_shift_beats: float
     mean_onset_shift_ms: float
     total_notes: int
+    phase_fixes_applied: int = 0
+    phase_issues: List[PhaseIssue] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, object]:
         return asdict(self)
@@ -107,6 +154,39 @@ class QuantizeResult:
 
     leadsheet: LeadSheet
     report: QuantizeReport
+
+
+def _build_chord_lookup(
+    chords_by_bar: Dict[int, List[ChordEvent]],
+    measure_quarters: float,
+) -> Callable[[float], Tuple[Optional[ParsedChord], Optional[ParsedChord]]]:
+    """Return a fast lookup(q) -> (active_chord, prev_bar_chord) for chord-aware snapping."""
+    parsed_by_bar: Dict[int, List[Tuple[float, ParsedChord]]] = {}
+    for m_idx, clist in chords_by_bar.items():
+        if not clist:
+            continue
+        parsed_by_bar[m_idx] = sorted(
+            [(c.offset, parse_chord(c.symbol)) for c in clist],
+            key=lambda x: x[0],
+        )
+
+    def lookup(q: float) -> Tuple[Optional[ParsedChord], Optional[ParsedChord]]:
+        if q < 0.0:
+            return None, None
+        m_idx = int((q + 1e-6) // measure_quarters) + 1
+        off = q - (m_idx - 1) * measure_quarters
+        bar_chords = parsed_by_bar.get(m_idx)
+        if not bar_chords:
+            return None, None
+        active = bar_chords[0][1]
+        for c_off, pc in bar_chords:
+            if c_off <= off + 1e-3:
+                active = pc
+        prev_bar = parsed_by_bar.get(m_idx - 1)
+        prev_c = prev_bar[-1][1] if prev_bar else None
+        return active, prev_c
+
+    return lookup
 
 
 def _absorb_vocal_scoops(
@@ -132,7 +212,6 @@ def _absorb_vocal_scoops(
             nxt = ordered[i + 1]
             gap = nxt.start_q - cur.end_q
             step = abs(nxt.pitch - cur.pitch)
-            # Classic vocal scoop: short 1-2 semitone slide directly into a longer target note
             if 1 <= step <= 2 and gap <= 0.10 and nxt.duration_q >= max(0.42, cur_dur * 2.0):
                 merged = RawNote(
                     pitch=nxt.pitch,
@@ -176,13 +255,10 @@ def _estimate_vocal_lag_beats(
         except ValueError:
             return 0.0, [0.0] * len(notes)
 
-    # Measure signed residual relative to nearest 0.5-beat (eighth-note) slot for substantial notes
     residuals: List[Tuple[float, float]] = []
     for n in notes:
         if n.duration_q >= 0.35:
-            # Signed phase in (-0.25, +0.25] relative to 0.5-beat grid
             res = ((n.start_q + 0.25) % 0.5) - 0.25
-            # Ignore exact half-way ambiguous 0.25 values when estimating continuous lag
             if abs(abs(res) - 0.25) > 0.015:
                 residuals.append((n.start_q, res))
 
@@ -190,7 +266,6 @@ def _estimate_vocal_lag_beats(
         return 0.0, [0.0] * len(notes)
 
     raw_global = _median([r for _, r in residuals])
-    # Damp slightly (0.85) and clamp to realistic human rubato lag [-0.12, +0.20] beats
     global_lag = max(-0.12, min(0.20, raw_global * 0.85))
     if abs(global_lag) < 0.025:
         global_lag = 0.0
@@ -201,7 +276,6 @@ def _estimate_vocal_lag_beats(
         local_res = [r for q, r in residuals if abs(q - n.start_q) <= half_w]
         if len(local_res) >= 5:
             loc = _median(local_res) * 0.80
-            # Keep local adjustment gently within +-0.09 beats of global lag
             loc = max(global_lag - 0.09, min(global_lag + 0.09, loc))
             loc = max(-0.14, min(0.22, loc))
             per_note_lags.append(loc)
@@ -219,8 +293,10 @@ def _viterbi_quantize_phrase(
     penalty_16th_short: float,
     short_16th_threshold: float,
     penalty_eighth: float,
+    measure_quarters: float = 4.0,
+    chord_lookup: Optional[Callable[[float], Tuple[Optional[ParsedChord], Optional[ParsedChord]]]] = None,
 ) -> List[float]:
-    """Jointly snap note onsets in a phrase using metrically weighted 1D Viterbi DP."""
+    """Jointly snap note onsets in a phrase using chord-aware, metrically weighted 1D Viterbi DP."""
     m = len(phrase)
     if m == 0:
         return []
@@ -232,9 +308,30 @@ def _viterbi_quantize_phrase(
         return [snap_simple(adj_q, grid) for _, adj_q in phrase]
 
     step = max(0.5, grid) if mode == "strict" else grid
-    search_radius = max(0.36, step * 1.5)
+    search_radius = max(0.38, step * 1.5)
 
-    # Build candidate grid slots for each note in the phrase
+    def harmonic_bonus(note: RawNote, g: float) -> float:
+        if chord_lookup is None:
+            return 0.0
+        # Apply harmonic magnet right at barline downbeats (offset 0.0)
+        rem = g % measure_quarters
+        is_downbeat = rem < 1e-3 or abs(rem - measure_quarters) < 1e-3
+        if not is_downbeat:
+            return 0.0
+        active_c, prev_c = chord_lookup(g)
+        if active_c is None:
+            return 0.0
+        fit = _chord_tone_fit(note.pitch, active_c, prev_c)
+        if fit >= 2.8:
+            return -0.17  # Strong pull: newly introduced chord-defining tone belongs on beat 1!
+        if fit >= 1.8:
+            return -0.07
+        if fit <= -2.2:
+            return 0.14  # Discourage snapping a harsh semitone clash onto beat 1
+        if fit < 0.0:
+            return 0.08
+        return 0.0
+
     candidates: List[List[float]] = []
     for note, adj_q in phrase:
         lo_k = max(0, int(math.floor((adj_q - search_radius) / step)))
@@ -244,21 +341,23 @@ def _viterbi_quantize_phrase(
             cands = [snap_simple(adj_q, step)]
         candidates.append(cands)
 
-    # DP tables: cost[i][j] = minimum total cost ending at note i placed at candidates[i][j]
     dp: List[List[float]] = []
     back: List[List[int]] = []
 
-    # Initial note
     n0, q0 = phrase[0]
     row0: List[float] = []
     for g in candidates[0]:
-        u = abs(q0 - g) + _metrical_slot_penalty(
-            g,
-            n0.duration_q,
-            penalty_16th=penalty_16th,
-            penalty_16th_short=penalty_16th_short,
-            short_16th_threshold=short_16th_threshold,
-            penalty_eighth=penalty_eighth,
+        u = (
+            abs(q0 - g)
+            + _metrical_slot_penalty(
+                g,
+                n0.duration_q,
+                penalty_16th=penalty_16th,
+                penalty_16th_short=penalty_16th_short,
+                short_16th_threshold=short_16th_threshold,
+                penalty_eighth=penalty_eighth,
+            )
+            + harmonic_bonus(n0, g)
         )
         row0.append(u)
     dp.append(row0)
@@ -266,19 +365,23 @@ def _viterbi_quantize_phrase(
 
     for i in range(1, m):
         ni, qi = phrase[i]
-        n_prev, q_prev = phrase[i - 1]
+        _, q_prev = phrase[i - 1]
         raw_ioi = max(0.0, qi - q_prev)
         row: List[float] = []
         brow: List[int] = []
 
         for g in candidates[i]:
-            u = abs(qi - g) + _metrical_slot_penalty(
-                g,
-                ni.duration_q,
-                penalty_16th=penalty_16th,
-                penalty_16th_short=penalty_16th_short,
-                short_16th_threshold=short_16th_threshold,
-                penalty_eighth=penalty_eighth,
+            u = (
+                abs(qi - g)
+                + _metrical_slot_penalty(
+                    g,
+                    ni.duration_q,
+                    penalty_16th=penalty_16th,
+                    penalty_16th_short=penalty_16th_short,
+                    short_16th_threshold=short_16th_threshold,
+                    penalty_eighth=penalty_eighth,
+                )
+                + harmonic_bonus(ni, g)
             )
             g_off16 = _is_offbeat_sixteenth(g)
             best_c = 1e18
@@ -286,18 +389,13 @@ def _viterbi_quantize_phrase(
             for pj, g_prev in enumerate(candidates[i - 1]):
                 ioi = g - g_prev
                 if ioi <= 1e-4:
-                    # Strongly prevent collapsing two distinct sung notes onto the exact same instant
                     trans = 8.0 + abs(ioi)
                 else:
-                    # Preserve relative rhythmic proportions across the phrase
                     trans = 0.28 * abs(ioi - raw_ioi)
-                    # Penalize creating an artificial 16th-note stutter from an eighth-note interval
                     if ioi < 0.35 and raw_ioi >= 0.38:
                         trans += 0.24
-                    # Penalize sustained consecutive off-eighth 16th syncopation chains (classic rubato lag!)
                     if g_off16 and _is_offbeat_sixteenth(g_prev) and ni.duration_q > short_16th_threshold:
                         trans += 0.16
-                    # Gentle penalty against accidental dotted-8th + 16th stutter when raw notes were nearly even
                     if g_off16 and not _is_offbeat_sixteenth(g_prev) and abs(ioi - 0.75) < 1e-3 and ni.duration_q <= 0.35:
                         if raw_ioi < 0.68:
                             trans += 0.18
@@ -310,7 +408,6 @@ def _viterbi_quantize_phrase(
         dp.append(row)
         back.append(brow)
 
-    # Backtrack optimal onset sequence
     best_last = min(range(len(dp[-1])), key=lambda j: dp[-1][j])
     chosen = [0.0] * m
     idx = best_last
@@ -320,163 +417,17 @@ def _viterbi_quantize_phrase(
     return chosen
 
 
-def _quantize_note_stream(
-    notes: Sequence[RawNote],
+def _split_events_to_measures(
+    events: Sequence[Tuple[int, float, float, int]],  # (pitch, q_start, q_end, velocity)
     measure_quarters: float,
     num_measures: int,
-    tempo_bpm: float,
-    options: QuantizeOptions,
-    apply_vocal_cleanup: bool = True,
-) -> Tuple[Dict[int, List[MelodyNote]], QuantizeReport]:
-    """Quantize a continuous-beat RawNote stream into clean 1-indexed measure melodies."""
+    eff_grid: float,
+) -> Tuple[Dict[int, List[MelodyNote]], int]:
+    """Split continuous-beat events across barlines and enforce clean monophony inside each bar."""
     by_measure: Dict[int, List[MelodyNote]] = {m: [] for m in range(1, num_measures + 1)}
-    eff_grid = max(0.5, options.fine_grid) if options.mode == "strict" else options.fine_grid
-    sec_per_q = 60.0 / max(30.0, tempo_bpm)
-
-    if not notes:
-        return by_measure, QuantizeReport(
-            mode=options.mode,
-            effective_grid=eff_grid,
-            estimated_global_lag_beats=0.0,
-            estimated_global_lag_ms=0.0,
-            scoops_absorbed=0,
-            micro_glitches_dropped=0,
-            offbeat_sixteenths_before=0,
-            offbeat_sixteenths_after=0,
-            mean_onset_shift_beats=0.0,
-            mean_onset_shift_ms=0.0,
-            total_notes=0,
-        )
-
-    # Count how many off-eighth 16ths naive nearest-0.25 snapping would have produced
-    before_off16 = sum(1 for n in notes if _is_offbeat_sixteenth(round(n.start_q / 0.25) * 0.25))
-
-    # 1. Absorb vocal pitch scoops & microscopic glitches (skip in legacy "nearest" mode)
-    scoops = 0
-    dropped = 0
-    working = sorted(notes, key=lambda n: (n.start_q, n.end_q))
-    if apply_vocal_cleanup and options.mode != "nearest":
-        working, scoops, dropped = _absorb_vocal_scoops(
-            working,
-            scoop_max_beats=options.scoop_max_beats,
-            min_note_beats=options.min_note_beats,
-        )
-
-    if not working:
-        return by_measure, QuantizeReport(
-            mode=options.mode,
-            effective_grid=eff_grid,
-            estimated_global_lag_beats=0.0,
-            estimated_global_lag_ms=0.0,
-            scoops_absorbed=scoops,
-            micro_glitches_dropped=dropped,
-            offbeat_sixteenths_before=before_off16,
-            offbeat_sixteenths_after=0,
-            mean_onset_shift_beats=0.0,
-            mean_onset_shift_ms=0.0,
-            total_notes=0,
-        )
-
-    # 2. Estimate & remove vocal rubato lag
-    lag_mode = "none" if (not apply_vocal_cleanup or options.mode == "nearest") else options.vocal_lag_mode
-    global_lag, per_note_lags = _estimate_vocal_lag_beats(
-        working,
-        mode=lag_mode,
-        window_beats=options.local_lag_window_bars * measure_quarters,
-    )
-
-    # 3. Auto-adapt 16th-note metrical penalty to song's natural rhythmic density
-    if options.metrical_penalty_16th is not None:
-        pen_16 = options.metrical_penalty_16th
-    else:
-        iois = [
-            working[i].start_q - working[i - 1].start_q
-            for i in range(1, len(working))
-            if working[i].start_q - working[i - 1].start_q > 0.05
-        ]
-        p10_ioi = _percentile(iois, 0.12) if iois else 0.5
-        # Lyrical songs/waltzes (90%+ notes >= 0.36 beats): strongly suppress rubato 16th-note stutters!
-        pen_16 = 0.29 if p10_ioi >= 0.36 else 0.14
-
-    # 4. Split stream into contiguous musical phrases (gap >= 1.5 beats starts a new phrase)
-    phrases: List[List[Tuple[RawNote, float]]] = []
-    cur_phrase: List[Tuple[RawNote, float]] = []
-    for note, lag in zip(working, per_note_lags):
-        adj_q = max(0.0, note.start_q - lag)
-        if cur_phrase and (adj_q - max(0.0, cur_phrase[-1][0].end_q - lag)) >= 1.5:
-            phrases.append(cur_phrase)
-            cur_phrase = []
-        cur_phrase.append((note, adj_q))
-    if cur_phrase:
-        phrases.append(cur_phrase)
-
-    # 5. Run metrically weighted Viterbi DP over each phrase and determine clean durations
-    snapped_events: List[Tuple[RawNote, float, float]] = []  # (note, q_start, q_end)
-    onset_shifts: List[float] = []
-
-    def snap_end_slot(raw_end_q: float, min_end: float, raw_dur: float) -> float:
-        step = max(0.5, eff_grid) if options.mode == "strict" else eff_grid
-        if options.mode == "nearest":
-            cand = round(round(raw_end_q / step) * step, 4)
-            return max(min_end, cand)
-        # Prefer eighth/quarter release boundaries too!
-        lo_k = int(math.floor((raw_end_q - 0.30) / step))
-        hi_k = int(math.ceil((raw_end_q + 0.30) / step))
-        best_e = max(min_end, round(round(raw_end_q / step) * step, 4))
-        best_cost = 1e18
-        for k in range(lo_k, hi_k + 1):
-            e = round(k * step, 4)
-            if e < min_end - 1e-4:
-                continue
-            cost = abs(raw_end_q - e) + _metrical_slot_penalty(
-                e,
-                raw_dur,
-                penalty_16th=pen_16,
-                penalty_16th_short=options.metrical_penalty_16th_short,
-                short_16th_threshold=options.short_16th_threshold,
-                penalty_eighth=options.metrical_penalty_eighth,
-            )
-            if cost < best_cost:
-                best_cost = cost
-                best_e = e
-        return best_e
-
-    for phrase in phrases:
-        q_starts = _viterbi_quantize_phrase(
-            phrase,
-            grid=eff_grid,
-            mode=options.mode,
-            penalty_16th=pen_16,
-            penalty_16th_short=options.metrical_penalty_16th_short,
-            short_16th_threshold=options.short_16th_threshold,
-            penalty_eighth=options.metrical_penalty_eighth,
-        )
-        for idx, ((note, adj_q), qs) in enumerate(zip(phrase, q_starts)):
-            onset_shifts.append(abs(qs - note.start_q))
-            raw_dur = note.duration_q
-            raw_end = qs + raw_dur  # Preserve note's felt length from its snapped onset
-            min_end = round(qs + eff_grid, 4)
-            qe = snap_end_slot(raw_end, min_end=min_end, raw_dur=raw_dur)
-
-            if idx + 1 < len(phrase):
-                next_qs = q_starts[idx + 1]
-                if next_qs <= qs + 1e-4:
-                    # Rare tie: drop weaker duplicate onset
-                    continue
-                if qe > next_qs:
-                    qe = next_qs
-                elif options.mode != "nearest" and 0.0 < (next_qs - qe) <= options.legato_fill_gap:
-                    # Legato consonant-gap closure: connect note cleanly to next syllable
-                    qe = next_qs
-
-            if qe > qs + 1e-4:
-                snapped_events.append((note, qs, qe))
-
-    after_off16 = sum(1 for _, qs, _ in snapped_events if _is_offbeat_sixteenth(qs))
-
-    # 6. Split cleanly across barlines into 1-indexed measures
     min_seg = eff_grid * 0.5
-    for note, q_start, q_end in snapped_events:
+
+    for pitch, q_start, q_end, vel in events:
         if q_end <= 0.0:
             continue
         cur = max(0.0, q_start)
@@ -491,11 +442,10 @@ def _quantize_note_stream(
             dur = round(seg_end - cur, 4)
             if dur >= min_seg:
                 by_measure[m_idx].append(
-                    MelodyNote(pitch=note.pitch, offset=off, duration=dur, velocity=note.velocity)
+                    MelodyNote(pitch=pitch, offset=off, duration=dur, velocity=vel)
                 )
             cur = seg_end
 
-    # 7. Guarantee strict monophony & measure boundary cleanliness inside every bar
     total_notes = 0
     for m_idx, m_notes in by_measure.items():
         if not m_notes:
@@ -521,6 +471,410 @@ def _quantize_note_stream(
         by_measure[m_idx] = final_bar
         total_notes += len(final_bar)
 
+    return by_measure, total_notes
+
+
+def audit_phase_alignment(lead: LeadSheet) -> List[PhaseIssue]:
+    """Detect half-beat (+-0.5q) and full-beat (+-1.0q) phase shifts in a LeadSheet.
+
+    Uses two complementary musical signals:
+    1. Downbeat harmonic fit: flags bars/phrases where beat 1 lands on a non-chord
+       tone while shifting by +-0.5 or +-1.0 beats aligns chord-defining tones onto beat 1.
+    2. Cross-section motif phase consistency: finds repeating 4+ note melodic contours
+       across sections and flags when one occurrence is shifted by +-0.5 / +-1.0 beats
+       relative to the canonical motif phase.
+    """
+    issues: List[PhaseIssue] = []
+    mq = lead.time_signature.measure_quarters
+    n_bars = len(lead.measures)
+    if n_bars == 0:
+        return issues
+
+    # Build flat continuous-beat melody list (pitch, start_q, end_q, bar_num) and parsed bar chords
+    flat: List[Tuple[int, float, float, int]] = []
+    bar_chords: Dict[int, ParsedChord] = {}
+    for idx, m in enumerate(lead.measures, start=1):
+        bar_q = (idx - 1) * mq
+        if m.chords:
+            bar_chords[idx] = parse_chord(m.chords[0].symbol)
+        for n in m.melody:
+            if n.pitch is None:
+                continue
+            flat.append((n.pitch, round(bar_q + n.offset, 4), round(bar_q + n.offset + n.duration, 4), idx))
+
+    if not flat:
+        return issues
+
+    def note_at_beat(target_q: float, shift: float, run_start: int = 1, run_end: int = n_bars) -> Optional[Tuple[int, float]]:
+        """Return (pitch, duration) sounding at target_q when only bars in [run_start..run_end] shift."""
+        best_sustained: Optional[Tuple[int, float]] = None
+        for p, q0, q1, b_num in flat:
+            eff_shift = shift if (run_start <= b_num <= run_end) else 0.0
+            sq0 = q0 + eff_shift
+            sq1 = q1 + eff_shift
+            if abs(sq0 - target_q) <= 0.08:
+                return p, (q1 - q0)
+            if sq0 < target_q - 0.08 and sq1 > target_q + 0.08:
+                best_sustained = (p, q1 - q0)
+        return best_sustained
+
+    def bar_downbeat_score(bar_num: int, shift: float, run_start: int = 1, run_end: int = n_bars) -> float:
+        ch = bar_chords.get(bar_num)
+        if ch is None:
+            return 0.0
+        hit = note_at_beat((bar_num - 1) * mq, shift, run_start=run_start, run_end=run_end)
+        if hit is None:
+            return -0.6
+        p, dur = hit
+        sc = _chord_tone_fit(p, ch, bar_chords.get(bar_num - 1))
+        if sc > 0.0 and dur >= 1.0:
+            sc += 0.4  # Sustained chord tones make stronger downbeat anchors than brief passing eighths
+        return sc
+
+    # --- Check 1: Contiguous harmonic mismatch runs (phrase-level & harsh single-bar) ---
+    flagged_bars: set[int] = set()
+    i = 1
+    while i <= n_bars:
+        base_sc = bar_downbeat_score(i, 0.0)
+        # Only trigger on real non-chord-tone clashes (<= -1.0), not intentional pickup breath rests (-0.6)
+        if base_sc <= -1.0:
+            run_start = i
+            run_end = i
+            j = i + 1
+            while j <= min(n_bars, run_start + 7):
+                if bar_downbeat_score(j, 0.0) < 0.5:
+                    run_end = j
+                    j += 1
+                else:
+                    break
+            run_len = run_end - run_start + 1
+
+            base_total = sum(bar_downbeat_score(b, 0.0, run_start, run_end) for b in range(run_start, run_end + 1))
+            best_shift = 0.0
+            best_gain = 0.0
+            for cand in (-1.0, -0.5, 0.5, 1.0):
+                sc = sum(bar_downbeat_score(b, cand, run_start, run_end) for b in range(run_start, run_end + 1))
+                gain = (sc - base_total) - 0.35 * abs(cand)
+                if gain > best_gain:
+                    best_gain = gain
+                    best_shift = cand
+
+            per_bar_gain = best_gain / max(1, run_len)
+            threshold = 2.6 if run_len == 1 else 1.7
+            if best_shift != 0.0 and per_bar_gain >= threshold:
+                conf = round(min(0.98, 0.55 + 0.12 * per_bar_gain), 2)
+                bar_label = f"Bar {run_start}" if run_len == 1 else f"Bars {run_start}-{run_end}"
+                issues.append(
+                    PhaseIssue(
+                        measure=run_start,
+                        end_measure=run_end,
+                        code="DOWNBEAT_PHASE_SHIFT",
+                        suggested_shift_beats=best_shift,
+                        confidence=conf,
+                        message=(
+                            f"{bar_label}: downbeat lands on non-chord tone(s); shifting melody by "
+                            f"{best_shift:+.1f} beat(s) improves chord-tone downbeat alignment (+{best_gain:.1f})."
+                        ),
+                    )
+                )
+                for b in range(run_start, run_end + 1):
+                    flagged_bars.add(b)
+            i = run_end + 1
+        else:
+            i += 1
+
+    # --- Check 2: Cross-section repeating motif phase consistency ---
+    # Extract 4-note pitch-class contour signatures (e.g. Eb-F-G-F inside a bar) and compare
+    # where the anchor note lands in each bar across the entire piece!
+    motif_occurrences: Dict[Tuple[int, ...], List[Tuple[int, float, float]]] = defaultdict(list)
+    for idx, m in enumerate(lead.measures, start=1):
+        pitched = [n for n in m.melody if n.pitch is not None]
+        if len(pitched) < 4:
+            continue
+        pcs = [n.pitch % 12 for n in pitched]
+        offs = [round(n.offset, 2) for n in pitched]
+        db_score = bar_downbeat_score(idx, 0.0)
+        for k in range(len(pcs) - 3):
+            sig = tuple(pcs[k : k + 4])
+            # Ignore flat repeated-note cells (require >= 3 distinct pitch classes)
+            if len(set(sig)) >= 3:
+                motif_occurrences[sig].append((idx, offs[k], db_score))
+
+    # Pick the canonical phase for each recurring motif (appearing >= 3 times)
+    bar_motif_votes: Dict[int, List[Tuple[float, float]]] = defaultdict(list)
+    for sig, occs in motif_occurrences.items():
+        if len(occs) < 3:
+            continue
+        # Score each observed offset phase by count + harmonic downbeat quality
+        phase_weight: Dict[float, float] = defaultdict(float)
+        for _, off, db_sc in occs:
+            phase_weight[off] += 1.0 + max(0.0, db_sc) * 0.4
+        canonical_off = max(phase_weight.items(), key=lambda kv: kv[1])[0]
+        canonical_count = sum(1 for _, off, _ in occs if abs(off - canonical_off) < 0.05)
+        if canonical_count < 2:
+            continue
+
+        for bar_num, off, _ in occs:
+            diff = round(canonical_off - off, 2)
+            if abs(diff) in (0.5, 1.0) and bar_num not in flagged_bars:
+                bar_motif_votes[bar_num].append((diff, canonical_count / float(len(occs))))
+
+    # Group adjacent motif-mismatched bars with identical suggested shift
+    motif_bars = sorted(bar_motif_votes.keys())
+    idx_m = 0
+    while idx_m < len(motif_bars):
+        b0 = motif_bars[idx_m]
+        shifts = Counter(s for s, _ in bar_motif_votes[b0])
+        top_shift = shifts.most_common(1)[0][0]
+        b1 = b0
+        while idx_m + 1 < len(motif_bars) and motif_bars[idx_m + 1] == b1 + 1:
+            nxt_b = motif_bars[idx_m + 1]
+            nxt_shift = Counter(s for s, _ in bar_motif_votes[nxt_b]).most_common(1)[0][0]
+            if nxt_shift == top_shift:
+                b1 = nxt_b
+                idx_m += 1
+            else:
+                break
+        label = f"Bar {b0}" if b0 == b1 else f"Bars {b0}-{b1}"
+        issues.append(
+            PhaseIssue(
+                measure=b0,
+                end_measure=b1,
+                code="MOTIF_PHASE_MISMATCH",
+                suggested_shift_beats=top_shift,
+                confidence=0.82,
+                message=(
+                    f"{label}: recurring melodic motif is shifted by {-top_shift:+.1f} beat(s) "
+                    f"relative to its canonical phrase position; suggested fix: {top_shift:+.1f} beat(s)."
+                ),
+            )
+        )
+        idx_m += 1
+
+    issues.sort(key=lambda x: (x.measure, x.code))
+    return issues
+
+
+def _apply_phase_fixes(
+    lead: LeadSheet,
+    issues: Sequence[PhaseIssue],
+    eff_grid: float,
+    min_confidence: float = 0.72,
+) -> Tuple[LeadSheet, int]:
+    """Shift continuous melody events inside high-confidence phase-drifted bar ranges and re-bar cleanly."""
+    mq = lead.time_signature.measure_quarters
+    n_bars = len(lead.measures)
+    actionable = [iss for iss in issues if iss.confidence >= min_confidence and abs(iss.suggested_shift_beats) in (0.5, 1.0)]
+    if not actionable:
+        return lead, 0
+
+    # Map each bar to its shift (if multiple, prefer DOWNBEAT_PHASE_SHIFT)
+    bar_shift: Dict[int, float] = {}
+    for iss in sorted(actionable, key=lambda x: (0 if x.code == "DOWNBEAT_PHASE_SHIFT" else 1, -x.confidence)):
+        for b in range(iss.measure, iss.end_measure + 1):
+            bar_shift.setdefault(b, iss.suggested_shift_beats)
+
+    events: List[Tuple[int, float, float, int]] = []
+    for idx, m in enumerate(lead.measures, start=1):
+        bar_q = (idx - 1) * mq
+        shift = bar_shift.get(idx, 0.0)
+        for n in m.melody:
+            if n.pitch is None:
+                continue
+            q0 = max(0.0, round(bar_q + n.offset + shift, 4))
+            q1 = max(q0 + eff_grid, round(bar_q + n.offset + n.duration + shift, 4))
+            events.append((n.pitch, q0, q1, n.velocity))
+
+    # Sort and clamp any boundary overlap created when shifting an adjacent phrase earlier/later
+    events.sort(key=lambda e: (e[1], -e[2]))
+    resolved: List[Tuple[int, float, float, int]] = []
+    for p, q0, q1, vel in events:
+        if resolved:
+            pp, pq0, pq1, pvel = resolved[-1]
+            if abs(q0 - pq0) < 1e-3:
+                # Keep the shifted (incoming) phrase note on collision
+                resolved[-1] = (p, q0, q1, vel)
+                continue
+            if pq1 > q0 + 1e-3:
+                resolved[-1] = (pp, pq0, q0, pvel)
+        resolved.append((p, q0, q1, vel))
+
+    by_bar, _ = _split_events_to_measures(resolved, measure_quarters=mq, num_measures=n_bars, eff_grid=eff_grid)
+    new_measures = [
+        MeasureLead(
+            number=m.number,
+            chords=list(m.chords),
+            melody=by_bar.get(idx, []),
+            section=m.section,
+            tempo_bpm=m.tempo_bpm,
+            time_signature=m.time_signature,
+            key=m.key,
+        )
+        for idx, m in enumerate(lead.measures, start=1)
+    ]
+    fixed = LeadSheet(
+        title=lead.title,
+        key=lead.key,
+        tempo_bpm=lead.tempo_bpm,
+        time_signature=lead.time_signature,
+        measures=new_measures,
+        composer=lead.composer,
+        source=lead.source,
+    )
+    return fixed, len(actionable)
+
+
+def _quantize_note_stream(
+    notes: Sequence[RawNote],
+    measure_quarters: float,
+    num_measures: int,
+    tempo_bpm: float,
+    options: QuantizeOptions,
+    apply_vocal_cleanup: bool = True,
+    chord_lookup: Optional[Callable[[float], Tuple[Optional[ParsedChord], Optional[ParsedChord]]]] = None,
+) -> Tuple[Dict[int, List[MelodyNote]], QuantizeReport]:
+    """Quantize a continuous-beat RawNote stream into clean 1-indexed measure melodies."""
+    by_measure: Dict[int, List[MelodyNote]] = {m: [] for m in range(1, num_measures + 1)}
+    eff_grid = max(0.5, options.fine_grid) if options.mode == "strict" else options.fine_grid
+    sec_per_q = 60.0 / max(30.0, tempo_bpm)
+
+    if not notes:
+        return by_measure, QuantizeReport(
+            mode=options.mode,
+            effective_grid=eff_grid,
+            estimated_global_lag_beats=0.0,
+            estimated_global_lag_ms=0.0,
+            scoops_absorbed=0,
+            micro_glitches_dropped=0,
+            offbeat_sixteenths_before=0,
+            offbeat_sixteenths_after=0,
+            mean_onset_shift_beats=0.0,
+            mean_onset_shift_ms=0.0,
+            total_notes=0,
+        )
+
+    before_off16 = sum(1 for n in notes if _is_offbeat_sixteenth(round(n.start_q / 0.25) * 0.25))
+
+    scoops = 0
+    dropped = 0
+    working = sorted(notes, key=lambda n: (n.start_q, n.end_q))
+    if apply_vocal_cleanup and options.mode != "nearest":
+        working, scoops, dropped = _absorb_vocal_scoops(
+            working,
+            scoop_max_beats=options.scoop_max_beats,
+            min_note_beats=options.min_note_beats,
+        )
+
+    if not working:
+        return by_measure, QuantizeReport(
+            mode=options.mode,
+            effective_grid=eff_grid,
+            estimated_global_lag_beats=0.0,
+            estimated_global_lag_ms=0.0,
+            scoops_absorbed=scoops,
+            micro_glitches_dropped=dropped,
+            offbeat_sixteenths_before=before_off16,
+            offbeat_sixteenths_after=0,
+            mean_onset_shift_beats=0.0,
+            mean_onset_shift_ms=0.0,
+            total_notes=0,
+        )
+
+    lag_mode = "none" if (not apply_vocal_cleanup or options.mode == "nearest") else options.vocal_lag_mode
+    global_lag, per_note_lags = _estimate_vocal_lag_beats(
+        working,
+        mode=lag_mode,
+        window_beats=options.local_lag_window_bars * measure_quarters,
+    )
+
+    if options.metrical_penalty_16th is not None:
+        pen_16 = options.metrical_penalty_16th
+    else:
+        iois = [
+            working[i].start_q - working[i - 1].start_q
+            for i in range(1, len(working))
+            if working[i].start_q - working[i - 1].start_q > 0.05
+        ]
+        p10_ioi = _percentile(iois, 0.12) if iois else 0.5
+        pen_16 = 0.29 if p10_ioi >= 0.36 else 0.14
+
+    phrases: List[List[Tuple[RawNote, float]]] = []
+    cur_phrase: List[Tuple[RawNote, float]] = []
+    for note, lag in zip(working, per_note_lags):
+        adj_q = max(0.0, note.start_q - lag)
+        if cur_phrase and (adj_q - max(0.0, cur_phrase[-1][0].end_q - lag)) >= 1.5:
+            phrases.append(cur_phrase)
+            cur_phrase = []
+        cur_phrase.append((note, adj_q))
+    if cur_phrase:
+        phrases.append(cur_phrase)
+
+    snapped_events: List[Tuple[int, float, float, int]] = []
+    onset_shifts: List[float] = []
+
+    def snap_end_slot(raw_end_q: float, min_end: float, raw_dur: float) -> float:
+        step = max(0.5, eff_grid) if options.mode == "strict" else eff_grid
+        if options.mode == "nearest":
+            cand = round(round(raw_end_q / step) * step, 4)
+            return max(min_end, cand)
+        lo_k = int(math.floor((raw_end_q - 0.30) / step))
+        hi_k = int(math.ceil((raw_end_q + 0.30) / step))
+        best_e = max(min_end, round(round(raw_end_q / step) * step, 4))
+        best_cost = 1e18
+        for k in range(lo_k, hi_k + 1):
+            e = round(k * step, 4)
+            if e < min_end - 1e-4:
+                continue
+            cost = abs(raw_end_q - e) + _metrical_slot_penalty(
+                e,
+                raw_dur,
+                penalty_16th=pen_16,
+                penalty_16th_short=options.metrical_penalty_16th_short,
+                short_16th_threshold=options.short_16th_threshold,
+                penalty_eighth=options.metrical_penalty_eighth,
+            )
+            if cost < best_cost:
+                best_cost = cost
+                best_e = e
+        return best_e
+
+    active_lookup = chord_lookup if options.align_harmony else None
+    for phrase in phrases:
+        q_starts = _viterbi_quantize_phrase(
+            phrase,
+            grid=eff_grid,
+            mode=options.mode,
+            penalty_16th=pen_16,
+            penalty_16th_short=options.metrical_penalty_16th_short,
+            short_16th_threshold=options.short_16th_threshold,
+            penalty_eighth=options.metrical_penalty_eighth,
+            measure_quarters=measure_quarters,
+            chord_lookup=active_lookup,
+        )
+        for idx, ((note, _), qs) in enumerate(zip(phrase, q_starts)):
+            onset_shifts.append(abs(qs - note.start_q))
+            raw_dur = note.duration_q
+            raw_end = qs + raw_dur
+            min_end = round(qs + eff_grid, 4)
+            qe = snap_end_slot(raw_end, min_end=min_end, raw_dur=raw_dur)
+
+            if idx + 1 < len(phrase):
+                next_qs = q_starts[idx + 1]
+                if next_qs <= qs + 1e-4:
+                    continue
+                if qe > next_qs:
+                    qe = next_qs
+                elif options.mode != "nearest" and 0.0 < (next_qs - qe) <= options.legato_fill_gap:
+                    qe = next_qs
+
+            if qe > qs + 1e-4:
+                snapped_events.append((note.pitch, qs, qe, note.velocity))
+
+    after_off16 = sum(1 for _, qs, _, _ in snapped_events if _is_offbeat_sixteenth(qs))
+    by_measure, total_notes = _split_events_to_measures(
+        snapped_events, measure_quarters=measure_quarters, num_measures=num_measures, eff_grid=eff_grid
+    )
+
     mean_shift = (sum(onset_shifts) / len(onset_shifts)) if onset_shifts else 0.0
     report = QuantizeReport(
         mode=options.mode,
@@ -542,13 +896,18 @@ def quantize_transcription(
     raw: RawTranscription,
     options: Optional[QuantizeOptions] = None,
 ) -> QuantizeResult:
-    """Stage 4: Convert an unquantized RawTranscription into a clean, beat-aligned LeadSheet."""
+    """Stage 4: Convert an unquantized RawTranscription into a clean, chord-aligned LeadSheet."""
     opts = options or QuantizeOptions()
     measure_q = raw.time_signature.measure_quarters
     num_measures = max(1, raw.num_measures)
     tempo_bpm = raw.beat_grid.tempo_bpm
 
-    # Quantize vocal stem notes (with full vocal rubato lag + scoop cleanup)
+    chords_by_bar: Dict[int, List[ChordEvent]] = {m: [] for m in range(1, num_measures + 1)}
+    for ch in raw.chords:
+        if 1 <= ch.measure <= num_measures:
+            chords_by_bar[ch.measure].append(ChordEvent(symbol=ch.symbol, offset=ch.offset_q))
+    chord_lookup = _build_chord_lookup(chords_by_bar, measure_q)
+
     vocal_by_bar, vocal_report = _quantize_note_stream(
         raw.vocal_notes,
         measure_quarters=measure_q,
@@ -556,9 +915,9 @@ def quantize_transcription(
         tempo_bpm=tempo_bpm,
         options=opts,
         apply_vocal_cleanup=True,
+        chord_lookup=chord_lookup,
     )
 
-    # Quantize instrumental fallback notes (without vocal lag shift)
     inst_by_bar, inst_report = _quantize_note_stream(
         raw.instrumental_notes,
         measure_quarters=measure_q,
@@ -566,22 +925,15 @@ def quantize_transcription(
         tempo_bpm=tempo_bpm,
         options=opts,
         apply_vocal_cleanup=False,
+        chord_lookup=chord_lookup,
     )
-
-    # Group chords by measure
-    chords_by_bar: Dict[int, List[ChordEvent]] = {m: [] for m in range(1, num_measures + 1)}
-    for ch in raw.chords:
-        if 1 <= ch.measure <= num_measures:
-            chords_by_bar[ch.measure].append(ChordEvent(symbol=ch.symbol, offset=ch.offset_q))
 
     measures: List[MeasureLead] = []
     last_tempo_marker = tempo_bpm
     for m_idx in range(1, num_measures + 1):
-        # Vocal-first melody: use isolated singer melody whenever active; fall back to instrumental
         mel = vocal_by_bar.get(m_idx) or inst_by_bar.get(m_idx) or []
         chords = chords_by_bar.get(m_idx) or [ChordEvent(symbol="C", offset=0.0)]
 
-        # Optional rubato tempo preservation (emit marker when local tempo shifts noticeably >= 6 BPM)
         m_tempo: Optional[float] = None
         if opts.preserve_rubato_tempo:
             local_t = raw.beat_grid.measure_tempo_bpm(m_idx, measure_q)
@@ -589,14 +941,7 @@ def quantize_transcription(
                 m_tempo = local_t
                 last_tempo_marker = local_t
 
-        measures.append(
-            MeasureLead(
-                number=m_idx,
-                chords=chords,
-                melody=mel,
-                tempo_bpm=m_tempo,
-            )
-        )
+        measures.append(MeasureLead(number=m_idx, chords=chords, melody=mel, tempo_bpm=m_tempo))
 
     lead = LeadSheet(
         title=raw.title,
@@ -609,6 +954,12 @@ def quantize_transcription(
     )
 
     report = vocal_report if raw.vocal_notes else inst_report
+    issues = audit_phase_alignment(lead)
+    if opts.auto_fix_phase and issues:
+        lead, fixes = _apply_phase_fixes(lead, issues, eff_grid=report.effective_grid)
+        report.phase_fixes_applied = fixes
+        issues = audit_phase_alignment(lead)
+    report.phase_issues = issues
     return QuantizeResult(leadsheet=lead, report=report)
 
 
@@ -616,13 +967,17 @@ def quantize_leadsheet(
     lead: LeadSheet,
     options: Optional[QuantizeOptions] = None,
 ) -> QuantizeResult:
-    """Re-quantize an existing LeadSheet (e.g., rubato MIDI or noisy JSON) in place without losing chords/sections."""
+    """Re-quantize an existing LeadSheet (rubato MIDI or JSON), auditing & optionally fixing half-beat drift."""
     opts = options or QuantizeOptions()
     measure_q = lead.time_signature.measure_quarters
     num_measures = len(lead.measures)
     sec_per_q = 60.0 / max(30.0, lead.tempo_bpm)
 
-    # Flatten LeadSheet melody into continuous beat-relative RawNotes
+    chords_by_bar: Dict[int, List[ChordEvent]] = {
+        idx: list(m.chords) for idx, m in enumerate(lead.measures, start=1)
+    }
+    chord_lookup = _build_chord_lookup(chords_by_bar, measure_q)
+
     raw_notes: List[RawNote] = []
     for idx, m in enumerate(lead.measures):
         bar_q = idx * measure_q
@@ -644,8 +999,6 @@ def quantize_leadsheet(
                 )
             )
 
-    # Preserve intentional downbeat placement on already-structured LeadSheets:
-    # disable global lag shift unless explicitly requested as a numeric value!
     eff_opts = QuantizeOptions(
         mode=opts.mode,
         fine_grid=opts.fine_grid,
@@ -658,6 +1011,8 @@ def quantize_leadsheet(
         metrical_penalty_16th_short=opts.metrical_penalty_16th_short,
         short_16th_threshold=opts.short_16th_threshold,
         metrical_penalty_eighth=opts.metrical_penalty_eighth,
+        align_harmony=opts.align_harmony,
+        auto_fix_phase=opts.auto_fix_phase,
         preserve_rubato_tempo=opts.preserve_rubato_tempo,
     )
 
@@ -668,6 +1023,7 @@ def quantize_leadsheet(
         tempo_bpm=lead.tempo_bpm,
         options=eff_opts,
         apply_vocal_cleanup=True,
+        chord_lookup=chord_lookup,
     )
 
     new_measures: List[MeasureLead] = []
@@ -693,4 +1049,11 @@ def quantize_leadsheet(
         composer=lead.composer,
         source=lead.source,
     )
+
+    issues = audit_phase_alignment(cleaned)
+    if opts.auto_fix_phase and issues:
+        cleaned, fixes = _apply_phase_fixes(cleaned, issues, eff_grid=report.effective_grid)
+        report.phase_fixes_applied = fixes
+        issues = audit_phase_alignment(cleaned)
+    report.phase_issues = issues
     return QuantizeResult(leadsheet=cleaned, report=report)
