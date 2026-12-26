@@ -40,15 +40,17 @@ class TestArrangerCriticAndCLI(unittest.TestCase):
             self.assertGreater(report.stats["estimated_duration_sec"], 10.0)
 
     def test_multi_style_presets_and_duration_critic(self) -> None:
-        from piano_arranger.arranger import _build_bill_evans_rootless_voicing
+        from piano_arranger.arranger import _build_bill_evans_rootless_voicing, _reharmonize_chord
         from piano_arranger.styles import list_styles
-        from piano_arranger.theory import parse_chord
+        from piano_arranger.theory import parse_chord, parse_key
 
         all_styles = list_styles()
-        self.assertGreaterEqual(len(all_styles), 13)
+        self.assertGreaterEqual(len(all_styles), 15)
         style_ids = [s.id for s in all_styles]
         for expected_id in (
             "direct-transcription",
+            "joe-hisaishi",
+            "joe-hisaishi-ostinato",
             "bill-evans-jazz",
             "cool-jazz",
             "rachmaninoff-romantic",
@@ -59,7 +61,7 @@ class TestArrangerCriticAndCLI(unittest.TestCase):
         ):
             self.assertIn(expected_id, style_ids)
 
-        # Verify ALL 13 style presets pass playability & theory critic cleanly in both 3/4 and 4/4!
+        # Verify ALL 15 style presets pass playability & theory critic cleanly in both 3/4 and 4/4!
         for style_id in style_ids:
             for meter in ("3/4", "4/4"):
                 plan = create_arrangement_plan(self.lead, style_id=style_id, target_meter=meter)
@@ -74,6 +76,13 @@ class TestArrangerCriticAndCLI(unittest.TestCase):
         plan_direct = create_arrangement_plan(self.lead, style_id="direct-transcription")
         self.assertTrue(all(sec.reharmonize == "none" for sec in plan_direct.sections))
         self.assertTrue(all(sec.tempo_scale == 1.0 for sec in plan_direct.sections))
+
+        # Verify Joe Hisaishi color reharmonization adds nostalgic add9 / m7 warmth cleanly
+        c_maj = parse_key("C major")
+        self.assertEqual(_reharmonize_chord("C", "hisaishi_color", c_maj, False, 0), "Cadd9")
+        self.assertEqual(_reharmonize_chord("F", "hisaishi_color", c_maj, False, 0), "Fadd9")
+        self.assertEqual(_reharmonize_chord("Am", "hisaishi_color", c_maj, False, 0), "Am7")
+        self.assertEqual(_reharmonize_chord("F/G", "hisaishi_color", c_maj, True, 0), "F/G")
 
         # Verify Bill Evans rootless Type A/B voicings omit the root and voice-lead ii -> V -> I smoothly
         v_ii = _build_bill_evans_rootless_voicing(parse_chord("Dm7"), prev_voicing=None)

@@ -203,6 +203,15 @@ def _reharmonize_chord(
         bass_s = format_chord_from_pc(third_pc, "", key)
         return f"{root_s}/{bass_s}"
 
+    if mode == "hisaishi_color":
+        # Joe Hisaishi Ghibli warmth: non-destructive add9 / m7 extensions on plain root-position triads
+        if parsed.bass_pc == parsed.root_pc:
+            if parsed.quality in ("", "maj", "M") and parsed.root_pc in (key.tonic_pc, subdom_pc):
+                return f"{parsed.root_name}add9"
+            if parsed.quality in ("m", "min"):
+                return f"{parsed.root_name}m7"
+        return chord_sym
+
     if mode == "jazz_color":
         # Bill Evans / Cool Jazz tasteful harmonic extensions: upgrade plain triads to 7th/9th colors
         if parsed.quality in ("", "maj", "M") and parsed.bass_pc == parsed.root_pc:
@@ -762,6 +771,99 @@ def _generate_lh_pattern(
             else:
                 events.append(PianoEvent(pitches=jazz_voicing, offset=seg_start, duration=seg_dur, velocity=54, voice=2))
 
+        elif texture == "hisaishi_quartal_wash":
+            # Joe Hisaishi nostalgic Ghibli wave (One Summer's Day / Piano Stories):
+            # wide open-5th + shimmering add9/10th broken chord (melody- and quality-safe, zero mud)
+            chord_pcs = set(parsed.pitch_classes)
+            wash_bass = choose_bass_pitch(bass_pc_use, low=43, high=54) if (seg_start > 0 and seg_dur <= 1.6) else bass
+            fifth_cand = wash_bass + ((parsed.root_pc + 7 - wash_bass) % 12 or 7)
+            fifth = (
+                fifth_cand
+                if (fifth_cand <= lh_ceiling and fifth_cand % 12 in chord_pcs)
+                else (mid_voicing[0] if mid_voicing else min(lh_ceiling, wash_bass + 7))
+            )
+            octave = min(lh_ceiling, wash_bass + 12)
+            ninth_cand = wash_bass + 14
+            ninth_pc = ninth_cand % 12
+            is_dim = parsed.quality in ("dim", "dim7", "m7b5", "hdim7")
+            ninth_safe = (
+                (not is_dim)
+                and (parsed.bass_pc == parsed.root_pc)
+                and (ninth_cand <= lh_ceiling)
+                and all((ninth_pc - cp) % 12 not in (1, 11) for cp in chord_pcs)
+                and (not clashes_with_melody(ninth_cand, chord_pcs))
+            )
+            third_iv = 3 if ("m" in parsed.quality and "maj" not in parsed.quality) or "dim" in parsed.quality else 4
+            tenth = octave + third_iv
+            if tenth <= lh_ceiling and (tenth % 12) in chord_pcs:
+                top_tone = tenth
+            else:
+                non_oct = [p for p in reversed(mid_voicing) if p != octave]
+                top_tone = non_oct[0] if non_oct else (mid_voicing[-1] if mid_voicing else octave)
+            color_peak = ninth_cand if ninth_safe else top_tone
+            n_notes = max(2, int(round(seg_dur * 2)))
+            if n_notes == 2:
+                wash_seq = [wash_bass, fifth]
+            elif n_notes == 3:
+                wash_seq = [wash_bass, fifth, mid_voicing[0] if mid_voicing else octave]
+            elif n_notes == 4:
+                wash_seq = [wash_bass, fifth, octave, fifth]
+            elif n_notes == 8:
+                wash_seq = [wash_bass, fifth, octave, color_peak, top_tone, octave, fifth, octave]
+            else:
+                wash_seq = [wash_bass, fifth, octave, color_peak, octave, fifth]
+            step = seg_dur / n_notes
+            for i in range(n_notes):
+                events.append(
+                    PianoEvent(
+                        pitches=(wash_seq[i % len(wash_seq)],),
+                        offset=round(seg_start + i * step, 4),
+                        duration=step,
+                        velocity=64 if i == 0 else (54 + (i % 3) * 3),
+                        voice=2,
+                        slur_start=(i == 0),
+                        slur_stop=(i == n_notes - 1),
+                    )
+                )
+
+        elif texture == "hisaishi_ostinato":
+            # Joe Hisaishi minimalist motoric ostinato (Summer / Spring):
+            # crisp, hypnotic repeating 8th-note rhythmic cell with gentle buoyancy
+            chord_pcs = set(parsed.pitch_classes)
+            ost_bass = choose_bass_pitch(bass_pc_use, low=43, high=54) if (seg_start > 0 and seg_dur <= 1.6) else choose_bass_pitch(bass_pc_use, low=38, high=49)
+            fifth_cand = ost_bass + ((parsed.root_pc + 7 - ost_bass) % 12 or 7)
+            fifth = (
+                fifth_cand
+                if (fifth_cand <= lh_ceiling and fifth_cand % 12 in chord_pcs)
+                else (mid_voicing[0] if mid_voicing else min(lh_ceiling, ost_bass + 7))
+            )
+            octave = min(lh_ceiling, ost_bass + 12)
+            inner_a = mid_voicing[0] if mid_voicing else fifth
+            inner_b = mid_voicing[-1] if mid_voicing else octave
+            n_notes = max(2, int(round(seg_dur * 2)))
+            if n_notes == 2:
+                ost_seq = [ost_bass, fifth]
+            elif n_notes == 3:
+                ost_seq = [ost_bass, fifth, inner_a]
+            elif n_notes == 4:
+                ost_seq = [ost_bass, fifth, inner_a, fifth]
+            elif n_notes == 6:
+                ost_seq = [ost_bass, fifth, octave, fifth, inner_a, fifth]
+            else:
+                ost_seq = [ost_bass, fifth, inner_b, fifth, ost_bass, fifth, inner_a, fifth]
+            step = seg_dur / n_notes
+            for i in range(n_notes):
+                vel = 68 if (i % 4 == 0) else (60 if (i % 2 == 0) else 52)
+                events.append(
+                    PianoEvent(
+                        pitches=(ost_seq[i % len(ost_seq)],),
+                        offset=round(seg_start + i * step, 4),
+                        duration=step,
+                        velocity=vel,
+                        voice=2,
+                    )
+                )
+
         elif texture == "impressionist_pedal_mist":
             # Debussy atmospheric pedal point: deep resonant open-5th (root-pos) or octave (slash/dim) + floating non-clashing color cloud
             chord_pcs = set(parsed.pitch_classes)
@@ -1293,14 +1395,30 @@ def _realize_rh_melody(
                 )
             )
 
-        elif rh_style in ("jazz_melody_shells", "impressionist_planing", "russian_cantabile"):
+        elif rh_style in ("jazz_melody_shells", "impressionist_planing", "russian_cantabile", "hisaishi_quartal_rh"):
             # Idiomatic multi-style RH voicings:
             # - jazz_melody_shells: 3rd/7th guide-tone shells + 9th/13th colors
             # - impressionist_planing: Debussy/Ravel parallel open 4ths/5ths & modal planing intervals
             # - russian_cantabile: Rachmaninoff warm inner-thumb singing 3rds/6ths/chord fill
+            # - hisaishi_quartal_rh: Joe Hisaishi crystalline open 4th/5th/add9 bell support (>= C4)
             pitches = [top_p]
             if is_strong_beat or dur >= 1.0:
-                if rh_style == "impressionist_planing":
+                if rh_style == "hisaishi_quartal_rh":
+                    # Prioritize sparkling open 4ths/5ths & non-clashing add9 tones above Middle C (MIDI 60)
+                    ninth_pc = (chord.root_pc + 2) % 12
+                    ninth_ok = (
+                        chord.quality not in ("dim", "dim7", "m7b5", "hdim7")
+                        and all((ninth_pc - cp) % 12 not in (1, 11) for cp in chord_pcs)
+                        and (ninth_pc - top_p) % 12 not in (1, 11)
+                    )
+                    bell_pcs = set(chord_pcs) | ({ninth_pc} if ninth_ok else set())
+                    for iv in (5, 7, 4, 3, 9):
+                        cand = top_p - iv
+                        if cand >= 60 and cand % 12 in bell_pcs and all(abs(cand - p) >= 3 for p in pitches):
+                            pitches.append(cand)
+                            if len(pitches) == 3:
+                                break
+                elif rh_style == "impressionist_planing":
                     # Parallel open 4ths/5ths + 7ths/9ths constrained to chord or non-clashing color tones
                     extra_pcs = {pc for pc in ((chord.root_pc + 2) % 12, (chord.root_pc + 9) % 12) if (pc - top_p) % 12 not in (1, 11)}
                     planing_pcs = set(chord_pcs) | extra_pcs

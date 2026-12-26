@@ -579,6 +579,166 @@ RUSSIAN_ROMANTIC = StyleProfile(
     agent_prompt_guidance=RACHMANINOFF_ROMANTIC.agent_prompt_guidance,
 )
 
+JOE_HISAISHI = StyleProfile(
+    id="joe-hisaishi",
+    name="Joe Hisaishi — Studio Ghibli & Piano Stories",
+    school="cinematic-minimalist",
+    reference_work="Joe Hisaishi — One Summer's Day, Ashitaka and San, Merry-Go-Round of Life, Piano Stories",
+    description=(
+        "Nostalgic, sunlit Studio Ghibli solo piano style blending French Impressionist open-air "
+        "harmony (quartals, add9, 7sus4, IV/V cadences) with cinematic sweeping 1-5-8-9 arpeggios "
+        "and crystalline upper-register bell voicings."
+    ),
+    preferred_mode=None,
+    signature_key=None,
+    preferred_meter=None,
+    default_tempo_range=(64.0, 126.0),
+    intro_recommended=False,
+    coda_recommended=False,
+    max_hand_span_semitones=12,
+    harmonic_idioms=(
+        "Quartal stacked-fourth clusters, add9/maj7 warmth, and floating IV/V suspended cadences",
+        "Royal Road (IVmaj7 -> V7 -> iii7 -> vi7) and stepwise descending slash-bass lyricism",
+        "Open-fifth + 9th sweeping left-hand arpeggio washes avoiding muddy low thirds",
+        "Delicate music-box/bell openings swelling into wide rolled cinematic climaxes",
+    ),
+    texture_arc=(
+        {
+            "phase": "Nostalgic Quartal Opening",
+            "texture": "sustained_pad",
+            "rh_style": "hisaishi_quartal_rh",
+            "dynamics": "p",
+            "expression": "Tenderly, with open space",
+            "tempo_scale": 0.94,
+            "pedal": "measure",
+            "octave_shift_rh": 0,
+            "reharmonize": "hisaishi_color",
+            "notes": "Transparent open-voiced bass beneath sparkling quartal/add9 melody bells.",
+        },
+        {
+            "phase": "Sunlit Ghibli Flow",
+            "texture": "hisaishi_quartal_wash",
+            "rh_style": "hisaishi_quartal_rh",
+            "dynamics": "mp",
+            "expression": "Nostalgic, flowing",
+            "tempo_scale": 1.0,
+            "pedal": "measure",
+            "octave_shift_rh": 0,
+            "reharmonize": "hisaishi_color",
+            "notes": "Wide 1-5-8-9 left-hand arpeggio waves supporting open-interval bell tones.",
+        },
+        {
+            "phase": "Lyrical Swell",
+            "texture": "hisaishi_quartal_wash",
+            "rh_style": "sixth_harmony",
+            "dynamics": "mf",
+            "expression": "Espressivo, soaring",
+            "tempo_scale": 1.02,
+            "pedal": "measure",
+            "octave_shift_rh": 0,
+            "reharmonize": "hisaishi_color",
+            "notes": "Warm soaring thirds/sixths over fluid open-fifth Ghibli waves.",
+        },
+        {
+            "phase": "Cinematic Climax",
+            "texture": "rachmaninoff_surge",
+            "rh_style": "chord_voicing",
+            "dynamics": "f",
+            "expression": "Broad, cinematic",
+            "tempo_scale": 1.0,
+            "pedal": "measure",
+            "octave_shift_rh": 0,
+            "reharmonize": "none",
+            "notes": "Sweeping wide-rolled orchestral climax that stays warm and luminous rather than percussive.",
+        },
+    ),
+    agent_prompt_guidance=(
+        "Think like Joe Hisaishi's Piano Stories: favor open 5ths, stacked 4ths, add9 warmth, and "
+        "IV/V suspended cadences (via measure_overrides where melody permits). Keep the middle register "
+        "crystalline and airy, and close with delicate high-register echoes."
+    ),
+)
+
+JOE_HISAISHI_OSTINATO = StyleProfile(
+    id="joe-hisaishi-ostinato",
+    name="Joe Hisaishi — Minimalist Ostinato (Summer / Spring)",
+    school="cinematic-minimalist",
+    reference_work="Joe Hisaishi — Summer (Kikujiro), Spring, Asian Dream Song",
+    description=(
+        "Joyful, rhythmically taut Joe Hisaishi minimalism: crisp repeating 8th-note left-hand "
+        "ostinato cells, light half-measure pedaling, bright pentatonic/quartal melody accents, "
+        "and nostalgic lyrical contrast."
+    ),
+    preferred_mode=None,
+    signature_key=None,
+    preferred_meter=None,
+    default_tempo_range=(92.0, 144.0),
+    intro_recommended=False,
+    coda_recommended=False,
+    max_hand_span_semitones=12,
+    harmonic_idioms=(
+        "Hypnotic minimalist 8th-note left-hand ostinato cells (Philip Glass / Steve Reich lineage)",
+        "Crisp half-measure pedaling preserving sunlit rhythmic clarity",
+        "Gradual 4-to-8 bar textural metamorphosis between tight ostinato and sweeping open-5th waves",
+        "Bright pentatonic & quartal upper-register hooks over warm add9 harmonies",
+    ),
+    texture_arc=(
+        {
+            "phase": "Crisp Minimalist Pulse",
+            "texture": "hisaishi_ostinato",
+            "rh_style": "direct_melody",
+            "dynamics": "mp",
+            "expression": "Bright, crisp ostinato",
+            "tempo_scale": 1.0,
+            "pedal": "half_measure",
+            "octave_shift_rh": 0,
+            "reharmonize": "hisaishi_color",
+            "notes": "Tight, buoyant 8th-note LH ostinato beneath a clean, crisp melody.",
+        },
+        {
+            "phase": "Sparkling Lift",
+            "texture": "hisaishi_ostinato",
+            "rh_style": "hisaishi_quartal_rh",
+            "dynamics": "mf",
+            "expression": "Buoyant, luminous",
+            "tempo_scale": 1.0,
+            "pedal": "half_measure",
+            "octave_shift_rh": 0,
+            "reharmonize": "hisaishi_color",
+            "notes": "Ostinato motor energized with open 4th/5th/add9 RH bell intervals.",
+        },
+        {
+            "phase": "Nostalgic Lyrical Contrast",
+            "texture": "hisaishi_quartal_wash",
+            "rh_style": "sixth_harmony",
+            "dynamics": "mp",
+            "expression": "Nostalgic, cantabile",
+            "tempo_scale": 0.96,
+            "pedal": "measure",
+            "octave_shift_rh": 0,
+            "reharmonize": "hisaishi_color",
+            "notes": "Brief open-air arpeggio release contrasting the rhythmic drive.",
+        },
+        {
+            "phase": "Joyful Peak",
+            "texture": "hisaishi_ostinato",
+            "rh_style": "chord_voicing",
+            "dynamics": "f",
+            "expression": "Radiant, con gioia",
+            "tempo_scale": 1.02,
+            "pedal": "half_measure",
+            "octave_shift_rh": 0,
+            "reharmonize": "none",
+            "notes": "Full radiant minimalist peak with driving LH pulse and resonant RH chords.",
+        },
+    ),
+    agent_prompt_guidance=(
+        "Channel Summer and Spring: keep the left-hand ostinato crisp and rhythmic with half-measure "
+        "or light pedaling, introduce gradual register shifts every 4-8 bars, and open into an airy "
+        "quartal wash for the contrasting bridge."
+    ),
+)
+
 ALL_STYLE_PROFILES: Tuple[StyleProfile, ...] = (
     DIRECT_TRANSCRIPTION,
     CHOPIN_WALTZ,
@@ -593,4 +753,6 @@ ALL_STYLE_PROFILES: Tuple[StyleProfile, ...] = (
     COOL_JAZZ,
     RACHMANINOFF_ROMANTIC,
     RUSSIAN_ROMANTIC,
+    JOE_HISAISHI,
+    JOE_HISAISHI_OSTINATO,
 )

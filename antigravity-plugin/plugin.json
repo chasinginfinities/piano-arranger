@@ -1,11 +1,11 @@
 {
   "name": "piano-arranger",
   "displayName": "Piano Arranger",
-  "version": "0.4.0",
-  "description": "Modular solo piano arranging toolkit & progressive-disclosure style skills (Direct Transcription, Chopin, Bill Evans / Cool Jazz, Rachmaninoff / Russian Romantic, and French Impressionism / Debussy & Ravel -> full-length playable MuseScore 4 scores).",
+  "version": "0.5.0",
+  "description": "Modular solo piano arranging toolkit & progressive-disclosure style skills (Direct Transcription, Joe Hisaishi, Chopin, Bill Evans / Cool Jazz, Rachmaninoff / Russian Romantic, and French Impressionism / Debussy & Ravel -> full-length playable MuseScore 4 scores).",
   "suggestedPrompts": [
     "Transcribe this YouTube or MP3 song faithfully for solo piano (Direct Transcription), verifying the lead sheet first",
-    "Arrange this song for solo piano in Bill Evans jazz waltz or ballad style",
-    "Arrange this song in Rachmaninoff or French Impressionist (Ravel / Debussy) style and render for MuseScore 4"
+    "Arrange this song for solo piano in Joe Hisaishi (Studio Ghibli / Piano Stories) style",
+    "Arrange this song in Bill Evans, Chopin, Rachmaninoff, or French Impressionist (Ravel / Debussy) style and render for MuseScore 4"
   ]
 }
