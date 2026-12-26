@@ -678,13 +678,31 @@ def _generate_lh_pattern(
                 events.append(PianoEvent(pitches=(bass,), offset=seg_start, duration=seg_dur, velocity=62, voice=2))
 
         elif texture == "direct_broken_pop":
-            # Faithful modern pop/ballad piano reduction: clean bass -> 5th -> 8ve -> chord tone broken eighths
-            fifth = bass + ((parsed.root_pc + 7 - bass) % 12 or 7)
-            octave = min(lh_ceiling, bass + 12)
-            inner_top = mid_voicing[-1] if mid_voicing else octave
+            # Faithful modern pop/ballad piano reduction: clean bass -> 5th -> 8ve -> 10th/chord tone broken eighths
+            pop_bass = choose_bass_pitch(bass_pc_use, low=43, high=54) if (seg_start > 0 and seg_dur <= 1.6) else bass
+            fifth = pop_bass + ((parsed.root_pc + 7 - pop_bass) % 12 or 7)
+            if fifth > lh_ceiling:
+                fifth = pop_bass + 7 if (pop_bass + 7) <= lh_ceiling else (mid_voicing[0] if mid_voicing else pop_bass)
+            octave = min(lh_ceiling, pop_bass + 12)
+            third_iv = 3 if ("m" in parsed.quality and "maj" not in parsed.quality) or "dim" in parsed.quality else 4
+            tenth = octave + third_iv
+            if tenth <= lh_ceiling and (tenth % 12) in set(parsed.pitch_classes):
+                inner_top = tenth
+            else:
+                non_oct = [p for p in reversed(mid_voicing) if p != octave]
+                inner_top = non_oct[0] if non_oct else (mid_voicing[-1] if mid_voicing else octave)
             inner_mid = mid_voicing[0] if mid_voicing else fifth
-            pattern_seq = [bass, fifth, octave, inner_top, octave, inner_mid]
             n_notes = max(2, int(round(seg_dur * 2)))
+            if n_notes == 2:
+                pattern_seq = [pop_bass, fifth]
+            elif n_notes == 3:
+                pattern_seq = [pop_bass, fifth, inner_mid]
+            elif n_notes == 4:
+                pattern_seq = [pop_bass, fifth, octave, fifth]
+            elif n_notes == 8:
+                pattern_seq = [pop_bass, fifth, octave, inner_top, octave, inner_mid, octave, fifth]
+            else:
+                pattern_seq = [pop_bass, fifth, octave, inner_top, octave, fifth]
             step = seg_dur / n_notes
             for i in range(n_notes):
                 events.append(
@@ -1206,10 +1224,11 @@ def _realize_rh_melody(
 
         elif rh_style == "direct_harmony_fill":
             # Faithful piano reduction chorus: exact melody on top + 1-2 clean chord tones underneath on strong/long notes
+            # Keep inner fill >= Middle C (MIDI 60) so RH never dips into the LH accompaniment zone.
             pitches = [top_p]
             if is_strong_beat or dur >= 1.5:
-                for cand in range(top_p - 3, top_p - 10, -1):
-                    if cand % 12 in chord_pcs and all(abs(cand - p) >= 3 for p in pitches):
+                for cand in range(top_p - 3, max(59, top_p - 10), -1):
+                    if cand >= 60 and cand % 12 in chord_pcs and all(abs(cand - p) >= 3 for p in pitches):
                         pitches.append(cand)
                         if len(pitches) == 3:
                             break
