@@ -97,16 +97,22 @@ the relevant School and/or Composer skill for the user's request:
 
 | Requested Style / Aesthetic | Load Skill(s) |
 | :--- | :--- |
-| General 19th-c. European Romantic | `style-romantic-school` |
-| Chopin (Waltz, Nocturne, Ballade, etc.) | `style-chopin` *(then read only the matching `references/*.md`)* |
-| Adding a new school or composer (Ravel, Bill Evans, Rachmaninoff, Cool Jazz, Russian Romantic, etc.) | Read [references/adding-styles.md](references/adding-styles.md) |
+| **Direct / faithful transcription** (maximum accuracy to source recording) | `style-direct-transcription` |
+| **General 19th-c. European Romantic** | `style-romantic-school` |
+| **Chopin** (Waltz, Nocturne, Ballade) | `style-chopin` *(then load only the matching `references/*.md`)* |
+| **Cool Jazz / Modern Jazz Ballad** | `style-cool-jazz` |
+| **Bill Evans** (Jazz Ballad, Jazz Waltz) | `style-bill-evans` *(then load only `references/ballad.md` or `jazz-waltz.md`)* |
+| **Russian Romantic School** | `style-russian-romantic` |
+| **Rachmaninoff** (Prelude/Concerto, Vocalise/Elegy) | `style-rachmaninoff` *(then load only `references/prelude.md` or `vocalise-elegy.md`)* |
+| **French Impressionism (Debussy & Ravel)** | `style-french-impressionism` *(then load only `references/debussy.md` or `ravel.md`)* |
+| **Adding a new school or composer** | Read [references/adding-styles.md](references/adding-styles.md) |
 
 Run `styles --json` to see all built-in Python presets and texture IDs.
 
 Create `work/<song>/<style>_spec.json` combining:
-- `plan.sections`: section-by-section texture, `rh_style`, dynamics, expression, `tempo_scale` (rubato!), and pedaling.
-  - LH textures: `waltz_3_4`, `waltz_lyrical_arp`, `nocturne_arpeggio`, `sustained_pad`, `chopin_waltz_lh`, `agitato_surge`, `chordal_climax`, `jazz_waltz_comp`, `jazz_rootless_comp`, `impressionist_shimmer`, `rachmaninoff_surge`.
-  - RH styles: `solo_melody`, `bel_canto`, `sixth_harmony`, `chord_voicing`, `octaves`, `jazz_melody_shells`, `impressionist_planing`, `russian_cantabile`.
+- `plan.sections`: section-by-section texture, `rh_style`, dynamics, expression, `tempo_scale` (rubato!), `reharmonize` (`none`, `jazz_color`, `romantic_color`, `neapolitan_cadence`, `dramatic`), and pedaling.
+  - LH textures: `direct_bass_chords`, `direct_broken_pop`, `direct_chorus_drive`, `waltz_3_4`, `waltz_lyrical_arp`, `nocturne_arpeggio`, `sustained_pad`, `chopin_waltz_lh`, `agitato_surge`, `chordal_climax`, `jazz_waltz_comp`, `jazz_rootless_comp`, `jazz_quartal_comp`, `impressionist_pedal_mist`, `impressionist_shimmer`, `rachmaninoff_surge`, `rachmaninoff_bells`.
+  - RH styles: `direct_melody`, `direct_harmony_fill`, `solo_melody`, `bel_canto`, `sixth_harmony`, `chord_voicing`, `octaves`, `jazz_melody_shells`, `jazz_locked_hands`, `impressionist_planing`, `russian_cantabile`, `russian_climax_chords`.
 - `measure_overrides`: hand-crafted openings, transitions, cadenzas, counter-melodies, and custom endings via compact DSL (`"G4:1.0, Bb4:0.5, [D5+G5]:1.5"`) or explicit event dicts.
 
 ---

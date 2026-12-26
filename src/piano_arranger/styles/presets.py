@@ -7,6 +7,86 @@ from typing import Tuple
 from . import StyleProfile
 from .chopin_ballade_1 import CHOPIN_BALLADE_1, CHOPIN_NOCTURNE, ROMANTIC_CINEMATIC
 
+DIRECT_TRANSCRIPTION = StyleProfile(
+    id="direct-transcription",
+    name="Direct Transcription (Faithful Piano Reduction)",
+    school="transcription",
+    reference_work="Faithful 4-layer solo piano reduction (vocal lead + bass anchor + inner pad + groove)",
+    description=(
+        "As accurate to the source recording as possible on solo piano: exact vocal melody with "
+        "zero stylistic ornaments, faithful original chords/bassline, open non-muddy inner voices, "
+        "and natural dynamic scaling matching the original arrangement."
+    ),
+    preferred_mode=None,
+    signature_key=None,
+    preferred_meter=None,
+    default_tempo_range=(45.0, 180.0),
+    intro_recommended=False,
+    coda_recommended=False,
+    max_hand_span_semitones=12,
+    harmonic_idioms=(
+        "Zero reharmonization: strictly honors source chords, slash basses, and harmonic rhythm",
+        "4-layer piano reduction: vocal melody (top), bass/kick anchor (LH low), inner pad/strings, groove pulse",
+        "Clean open-voiced inner harmonies preventing the 'hollow middle' without burying the melody",
+        "Dynamic contrast mirroring the recording (sparse verses -> flowing pre-chorus -> full chorus)",
+    ),
+    texture_arc=(
+        {
+            "phase": "Faithful Intimate Verse",
+            "texture": "direct_bass_chords",
+            "rh_style": "direct_melody",
+            "dynamics": "mp",
+            "expression": "Faithful, cantabile",
+            "tempo_scale": 1.0,
+            "pedal": "measure",
+            "octave_shift_rh": 0,
+            "reharmonize": "none",
+            "notes": "Clean bass anchor + warm voice-led inner pad under the exact unornamented melody.",
+        },
+        {
+            "phase": "Flowing Pre-Chorus / Verse 2",
+            "texture": "direct_broken_pop",
+            "rh_style": "direct_melody",
+            "dynamics": "mp",
+            "expression": "Flowing, steady pulse",
+            "tempo_scale": 1.0,
+            "pedal": "measure",
+            "octave_shift_rh": 0,
+            "reharmonize": "none",
+            "notes": "Modern broken-chord accompaniment capturing rhythmic momentum cleanly.",
+        },
+        {
+            "phase": "Full Chorus Reduction",
+            "texture": "direct_chorus_drive",
+            "rh_style": "direct_harmony_fill",
+            "dynamics": "mf",
+            "expression": "Full, resonant",
+            "tempo_scale": 1.0,
+            "pedal": "measure",
+            "octave_shift_rh": 0,
+            "reharmonize": "none",
+            "notes": "Resonant octave/fifth bass anchor + pulsing mid chords + subtle RH inner fill on strong beats.",
+        },
+        {
+            "phase": "Peak Chorus / Climax",
+            "texture": "direct_chorus_drive",
+            "rh_style": "direct_harmony_fill",
+            "dynamics": "f",
+            "expression": "Broad, expressive",
+            "tempo_scale": 1.0,
+            "pedal": "measure",
+            "octave_shift_rh": 0,
+            "reharmonize": "none",
+            "notes": "Full orchestral-to-piano reduction retaining exact source melody and chords.",
+        },
+    ),
+    agent_prompt_guidance=(
+        "Prioritize fidelity to the recording above all else: keep exact melody rhythms/pitches, "
+        "exact chords and basslines, and original tempo/meter/form. Use measure_overrides to "
+        "capture signature riffs, piano intros, cello counter-melodies, or instrumental outros verbatim."
+    ),
+)
+
 CHOPIN_WALTZ = StyleProfile(
     id="chopin-waltz",
     name="Chopin Waltz & Nocturne",
@@ -192,25 +272,112 @@ RAVEL_IMPRESSIONIST = StyleProfile(
     ),
 )
 
-FRENCH_IMPRESSIONISM = StyleProfile(
-    id="french-impressionism",
-    name="French Impressionist School",
+DEBUSSY_IMPRESSIONIST = StyleProfile(
+    id="debussy-impressionist",
+    name="Debussy — Atmospheric French Impressionism",
     school="french-impressionism",
-    reference_work="Claude Debussy & Maurice Ravel — Préludes, Arabesques, Miroirs",
+    reference_work="Claude Debussy — Clair de Lune, Préludes (La Cathédrale engloutie, Voiles), Arabesques",
     description=(
-        "Atmospheric Impressionist piano school prioritizing resonance, modal color, planing intervals, "
-        "and shimmering water/harp arpeggio textures over heavy functional bass."
+        "Atmospheric, colorist French Impressionist piano writing: deep open-fifth pedal points, "
+        "floating pentatonic/modal clouds, parallel planing chords, wide register spacing, and hazy half-pedaling."
     ),
     preferred_mode=None,
     signature_key=None,
     preferred_meter=None,
-    default_tempo_range=(64.0, 112.0),
+    default_tempo_range=(56.0, 108.0),
     intro_recommended=False,
     coda_recommended=False,
     max_hand_span_semitones=12,
-    harmonic_idioms=RAVEL_IMPRESSIONIST.harmonic_idioms,
-    texture_arc=RAVEL_IMPRESSIONIST.texture_arc,
-    agent_prompt_guidance=RAVEL_IMPRESSIONIST.agent_prompt_guidance,
+    harmonic_idioms=(
+        "Static open-fifth bass pedal points supporting floating non-functional 7th/9th color clouds",
+        "Diatonic and modal parallel chord planing (open 4ths/5ths, organum triads, 9th blocks)",
+        "Pentatonic, Lydian, Dorian, and whole-tone melodic veil without heavy V-I cadences",
+        "Extreme register spacing (deep resonant bass vs. delicate high-treble bell harmonics)",
+    ),
+    texture_arc=(
+        {
+            "phase": "Atmospheric Mist",
+            "texture": "impressionist_pedal_mist",
+            "rh_style": "impressionist_planing",
+            "dynamics": "pp",
+            "expression": "Très calme, dans une brume sonore",
+            "tempo_scale": 0.90,
+            "pedal": "measure",
+            "octave_shift_rh": 0,
+            "reharmonize": "none",
+            "notes": "Open-fifth bass pedal point beneath floating parallel planing melody.",
+        },
+        {
+            "phase": "Luminous Ripples",
+            "texture": "impressionist_shimmer",
+            "rh_style": "impressionist_planing",
+            "dynamics": "p",
+            "expression": "Doux et expressif, sans rigueur",
+            "tempo_scale": 0.96,
+            "pedal": "measure",
+            "octave_shift_rh": 0,
+            "reharmonize": "none",
+            "notes": "Liquid harp-like 5th/9th shimmer carrying floating pentatonic/modal colors.",
+        },
+        {
+            "phase": "Cathedral Swell",
+            "texture": "impressionist_pedal_mist",
+            "rh_style": "chord_voicing",
+            "dynamics": "mf",
+            "expression": "Sonore sans dureté",
+            "tempo_scale": 1.0,
+            "pedal": "measure",
+            "octave_shift_rh": 0,
+            "reharmonize": "none",
+            "notes": "Deep resonant fifths and broad organ-like planing chords without harsh percussion.",
+        },
+        {
+            "phase": "Dissolving Reflections",
+            "texture": "impressionist_pedal_mist",
+            "rh_style": "impressionist_planing",
+            "dynamics": "pp",
+            "expression": "En s'éloignant, perdendosi",
+            "tempo_scale": 0.86,
+            "pedal": "measure",
+            "octave_shift_rh": 0,
+            "reharmonize": "none",
+            "notes": "Wide-register bell harmonics fading into resonant pedal mist.",
+        },
+    ),
+    agent_prompt_guidance=(
+        "Think like Claude Debussy: treat the piano as an acoustic mist of overtones, not hammers. "
+        "Anchor sections with open-fifth bass pedals, plane parallel 4ths/5ths/9ths, avoid heavy "
+        "dominant-tonic pounding, and let silence and pedal resonance speak."
+    ),
+)
+
+FRENCH_IMPRESSIONISM = StyleProfile(
+    id="french-impressionism",
+    name="French Impressionist School (Debussy & Ravel)",
+    school="french-impressionism",
+    reference_work="Claude Debussy & Maurice Ravel — Préludes, Clair de Lune, Pavane, Jeux d'eau, Miroirs",
+    description=(
+        "Atmospheric French Impressionist school blending Debussy's open-fifth pedal mist and "
+        "parallel planing with Ravel's crystalline harp shimmer and lush major-7th/9th clarity."
+    ),
+    preferred_mode=None,
+    signature_key=None,
+    preferred_meter=None,
+    default_tempo_range=(60.0, 112.0),
+    intro_recommended=False,
+    coda_recommended=False,
+    max_hand_span_semitones=12,
+    harmonic_idioms=DEBUSSY_IMPRESSIONIST.harmonic_idioms + RAVEL_IMPRESSIONIST.harmonic_idioms[:2],
+    texture_arc=(
+        DEBUSSY_IMPRESSIONIST.texture_arc[0],
+        RAVEL_IMPRESSIONIST.texture_arc[1],
+        RAVEL_IMPRESSIONIST.texture_arc[2],
+        DEBUSSY_IMPRESSIONIST.texture_arc[3],
+    ),
+    agent_prompt_guidance=(
+        "Balance Debussy's atmospheric pedal mist and parallel planing with Ravel's crystalline "
+        "harp shimmer and extended 9th/11th colors. Avoid heavy Germanic octave pounding."
+    ),
 )
 
 BILL_EVANS_JAZZ = StyleProfile(
@@ -257,24 +424,24 @@ BILL_EVANS_JAZZ = StyleProfile(
             "tempo_scale": 1.0,
             "pedal": "measure",
             "octave_shift_rh": 0,
-            "reharmonize": "none",
-            "notes": "Smooth voice-led rootless comping with guide-tone continuity and lush 9ths.",
+            "reharmonize": "jazz_color",
+            "notes": "Smooth voice-led Type A/B rootless comping with guide-tone continuity and lush 9ths/13ths.",
         },
         {
             "phase": "Expressive Bridge",
-            "texture": "jazz_waltz_comp",
-            "rh_style": "chord_voicing",
+            "texture": "jazz_quartal_comp",
+            "rh_style": "jazz_locked_hands",
             "dynamics": "mf",
             "expression": "Warm, building gently",
             "tempo_scale": 1.02,
             "pedal": "measure",
             "octave_shift_rh": 0,
-            "reharmonize": "none",
-            "notes": "Fuller Bill Evans locked-hands / chordal melody voicings.",
+            "reharmonize": "jazz_color",
+            "notes": "Bill Evans quartal ('So What') colors and locked-hands block-chord melody voicings.",
         },
         {
             "phase": "Luminous Return",
-            "texture": "sustained_pad",
+            "texture": "jazz_quartal_comp",
             "rh_style": "jazz_melody_shells",
             "dynamics": "p",
             "expression": "Reflective, rubato",
@@ -282,7 +449,7 @@ BILL_EVANS_JAZZ = StyleProfile(
             "pedal": "measure",
             "octave_shift_rh": 0,
             "reharmonize": "none",
-            "notes": "Open shimmering jazz ballad pads fading delicately.",
+            "notes": "Open shimmering quartal & rootless jazz ballad pads fading delicately.",
         },
     ),
     agent_prompt_guidance=(
@@ -373,15 +540,15 @@ RACHMANINOFF_ROMANTIC = StyleProfile(
         },
         {
             "phase": "Cathedral Climax",
-            "texture": "chordal_climax",
-            "rh_style": "octaves",
+            "texture": "rachmaninoff_bells",
+            "rh_style": "russian_climax_chords",
             "dynamics": "ff",
             "expression": "Maestoso, con tutta forza",
-            "tempo_scale": 0.96,
+            "tempo_scale": 0.95,
             "pedal": "measure",
             "octave_shift_rh": 0,
             "reharmonize": "none",
-            "notes": "Massive Russian bell bass octaves and soaring octave melody with rich inner fill.",
+            "notes": "Massive Russian cathedral-bell bass octaves and thick symphonic octave-framed RH chords.",
         },
     ),
     agent_prompt_guidance=(
@@ -413,13 +580,15 @@ RUSSIAN_ROMANTIC = StyleProfile(
 )
 
 ALL_STYLE_PROFILES: Tuple[StyleProfile, ...] = (
+    DIRECT_TRANSCRIPTION,
     CHOPIN_WALTZ,
     CHOPIN_NOCTURNE,
     CHOPIN_BALLADE_1,
     ROMANTIC_SCHOOL,
     ROMANTIC_CINEMATIC,
-    RAVEL_IMPRESSIONIST,
     FRENCH_IMPRESSIONISM,
+    DEBUSSY_IMPRESSIONIST,
+    RAVEL_IMPRESSIONIST,
     BILL_EVANS_JAZZ,
     COOL_JAZZ,
     RACHMANINOFF_ROMANTIC,

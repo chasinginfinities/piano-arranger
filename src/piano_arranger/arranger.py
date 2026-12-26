@@ -203,6 +203,16 @@ def _reharmonize_chord(
         bass_s = format_chord_from_pc(third_pc, "", key)
         return f"{root_s}/{bass_s}"
 
+    if mode == "jazz_color":
+        # Bill Evans / Cool Jazz tasteful harmonic extensions: upgrade plain triads to 7th/9th colors
+        if parsed.quality in ("", "maj", "M") and parsed.bass_pc == parsed.root_pc:
+            if parsed.root_pc == dom_pc:
+                return f"{parsed.root_name}13"
+            return f"{parsed.root_name}maj9"
+        if parsed.quality in ("m", "min") and parsed.bass_pc == parsed.root_pc:
+            return f"{parsed.root_name}m9"
+        return chord_sym
+
     if mode in ("romantic_color", "dramatic", "neapolitan_cadence"):
         # Enrich plain dominant triads to dominant 7ths (or 7b9 in dramatic minor passages)
         if parsed.root_pc == dom_pc and parsed.quality in ("", "maj", "M"):
@@ -434,6 +444,111 @@ def _build_chopin_coda_measures(
     ]
 
 
+def _build_bill_evans_rootless_voicing(
+    parsed: ParsedChord,
+    prev_voicing: Optional[Sequence[int]],
+    min_midi: int = 50,
+    max_midi: int = 67,
+) -> Tuple[int, ...]:
+    """Build an authentic Bill Evans Type A (3-5/13-7-9) or Type B (7-9-3-5/13) rootless LH voicing.
+
+    Automatically alternates between Type A and Type B to minimize guide-tone voice-leading distance.
+    """
+    q = parsed.quality
+    root = parsed.root_pc
+    if q in ("dim", "dim7"):
+        shapes = ([3, 6, 9, 12], [9, 12, 15, 18])
+    elif q in ("m7b5", "hdim7"):
+        shapes = ([3, 6, 10, 14], [10, 12, 15, 18])
+    elif q in ("7", "9", "11", "13", "7b9", "7#9", "7alt"):
+        # Textbook Bill Evans Dominant Type A (3-13-b7-9) and Type B (b7-9-3-13)
+        shapes = ([4, 9, 10, 14], [10, 14, 16, 21])
+    elif "m" in q and "maj" not in q:
+        # Minor 9 Type A (b3-5-b7-9) and Type B (b7-9-b3-5)
+        shapes = ([3, 7, 10, 14], [10, 14, 15, 19])
+    else:
+        # Major 9 Type A (3-5-7-9) and Type B (7-9-3-5)
+        shapes = ([4, 7, 11, 14], [11, 14, 16, 19])
+
+    target_center = (
+        sum(prev_voicing) / len(prev_voicing) if prev_voicing else min(58.0, (min_midi + max_midi) * 0.5)
+    )
+    candidates: List[Tuple[int, ...]] = []
+    for ivs in shapes:
+        for base_oct in (36, 48, 60):
+            base = base_oct + root
+            notes = tuple(sorted(base + iv for iv in ivs))
+            # Transpose down an octave if above max_midi
+            while notes[-1] > max_midi and notes[0] - 12 >= 48:
+                notes = tuple(p - 12 for p in notes)
+            while notes[0] < min_midi and notes[-1] + 12 <= max_midi:
+                notes = tuple(p + 12 for p in notes)
+            # Drop top note if hand span > 11 or top breaches ceiling
+            trimmed = tuple(p for p in notes if 48 <= p <= max_midi)
+            if len(trimmed) >= 3 and (trimmed[-1] - trimmed[0]) <= 11:
+                candidates.append(trimmed)
+
+    if not candidates:
+        return voice_lead_chord(
+            parsed,
+            center_midi=min(57, max_midi - 3),
+            max_span=10,
+            num_voices=3,
+            prev_voicing=prev_voicing,
+            min_midi=48,
+            max_midi=max_midi,
+        )
+
+    def score(v: Tuple[int, ...]) -> float:
+        center = sum(v) / len(v)
+        dist = abs(center - target_center)
+        if prev_voicing:
+            # Reward smooth stepwise voice-leading across inner voices
+            vl = sum(min(abs(p - pp) for pp in prev_voicing) for p in v) / len(v)
+            dist += vl * 1.4
+        # Slight preference for rich 4-note Bill Evans shapes
+        if len(v) == 4:
+            dist -= 0.8
+        return dist
+
+    return min(candidates, key=score)
+
+
+def _build_quartal_voicing(
+    parsed: ParsedChord,
+    prev_voicing: Optional[Sequence[int]],
+    min_midi: int = 48,
+    max_midi: int = 67,
+) -> Tuple[int, ...]:
+    """Build a Bill Evans / modal jazz quartal ('So What') voicing: stacked P4s + M3 top."""
+    root = parsed.root_pc
+    q = parsed.quality
+    # Anchor on root (minor/modal) or 3rd (major/dominant) for lush non-clashing quartals
+    if "m" in q and "maj" not in q and q not in ("m7b5", "hdim7"):
+        ivs = (0, 5, 10, 14)  # root - 11th - b7 - 9th (pure quartal modal color!)
+    elif q in ("7", "9", "11", "13"):
+        ivs = (4, 9, 14)  # 3 - 13 - 9 (stacked perfect 4ths!)
+    elif q in ("dim", "dim7", "m7b5", "hdim7"):
+        return _build_bill_evans_rootless_voicing(parsed, prev_voicing, min_midi=min_midi, max_midi=max_midi)
+    else:
+        ivs = (4, 9, 14)  # 3 - 6 - 9 (stacked perfect 4ths: Bill Evans maj6/9 quartal!)
+
+    best: Optional[Tuple[int, ...]] = None
+    best_dist = 1e9
+    center_t = sum(prev_voicing) / len(prev_voicing) if prev_voicing else min(57.0, (min_midi + max_midi) * 0.5)
+    for oct_base in (36, 48, 60):
+        notes = tuple(oct_base + root + iv for iv in ivs)
+        valid = tuple(p for p in notes if min_midi <= p <= max_midi)
+        if len(valid) >= 3 and (valid[-1] - valid[0]) <= 11:
+            d = abs((sum(valid) / len(valid)) - center_t)
+            if d < best_dist:
+                best_dist = d
+                best = valid
+    if best is not None:
+        return best
+    return _build_bill_evans_rootless_voicing(parsed, prev_voicing, min_midi=min_midi, max_midi=max_midi)
+
+
 def _generate_lh_pattern(
     texture: str,
     chords: Sequence[ChordEvent],
@@ -442,10 +557,18 @@ def _generate_lh_pattern(
     rh_min_pitch: int,
     bar_index: int = 0,
     prev_chord_symbol: Optional[str] = None,
+    rh_pcs: Optional[Sequence[int]] = None,
 ) -> Tuple[List[PianoEvent], Optional[Tuple[int, ...]]]:
     """Realize an idiomatic, playable left-hand piano accompaniment for one measure."""
     mq = ts.measure_quarters
     sorted_chords = sorted(chords, key=lambda c: c.offset) if chords else [ChordEvent(symbol="C", offset=0.0)]
+    mel_pc_set = set(rh_pcs) if rh_pcs else set()
+
+    def clashes_with_melody(pitch: int, chord_pcs: set[int]) -> bool:
+        pc = pitch % 12
+        if pc in chord_pcs:
+            return False
+        return any((pc - mpc) % 12 in (1, 11) for mpc in mel_pc_set)
 
     # Cap LH top pitch below RH melody while preserving at least C3..C4 (48..60) for non-muddy chords
     lh_ceiling = max(60, min(68, rh_min_pitch - 2))
@@ -543,31 +666,122 @@ def _generate_lh_pattern(
                     )
                 )
 
-        elif texture in ("jazz_waltz_comp", "jazz_rootless_comp"):
-            # Extensible Bill Evans / Cool Jazz LH voicing primitive (root/shell + warm Type A/B 3-5-7-9 cluster)
-            jazz_voicing = voice_lead_chord(
-                parsed,
-                center_midi=min(58, lh_ceiling - 3),
-                max_span=10,
-                num_voices=4 if len(parsed.intervals) >= 4 else 3,
-                prev_voicing=last_voicing,
-                min_midi=48,
-                max_midi=lh_ceiling,
-            )
+        elif texture == "direct_bass_chords":
+            # Faithful solo-piano reduction (intimate verses): clean bass anchor + warm sustained/pulsed inner pad
+            if seg_dur >= 2.8:
+                events.append(PianoEvent(pitches=(bass,), offset=seg_start, duration=1.0, velocity=64, voice=2))
+                events.append(PianoEvent(pitches=mid_voicing, offset=round(seg_start + 1.0, 4), duration=round(seg_dur - 1.0, 4), velocity=54, voice=2))
+            elif seg_dur >= 1.5:
+                events.append(PianoEvent(pitches=(bass,), offset=seg_start, duration=round(seg_dur * 0.5, 4), velocity=64, voice=2))
+                events.append(PianoEvent(pitches=mid_voicing, offset=round(seg_start + seg_dur * 0.5, 4), duration=round(seg_dur * 0.5, 4), velocity=54, voice=2))
+            else:
+                events.append(PianoEvent(pitches=(bass,), offset=seg_start, duration=seg_dur, velocity=62, voice=2))
+
+        elif texture == "direct_broken_pop":
+            # Faithful modern pop/ballad piano reduction: clean bass -> 5th -> 8ve -> chord tone broken eighths
+            fifth = bass + ((parsed.root_pc + 7 - bass) % 12 or 7)
+            octave = min(lh_ceiling, bass + 12)
+            inner_top = mid_voicing[-1] if mid_voicing else octave
+            inner_mid = mid_voicing[0] if mid_voicing else fifth
+            pattern_seq = [bass, fifth, octave, inner_top, octave, inner_mid]
+            n_notes = max(2, int(round(seg_dur * 2)))
+            step = seg_dur / n_notes
+            for i in range(n_notes):
+                events.append(
+                    PianoEvent(
+                        pitches=(pattern_seq[i % len(pattern_seq)],),
+                        offset=round(seg_start + i * step, 4),
+                        duration=step,
+                        velocity=66 if i == 0 else (56 + (i % 2) * 3),
+                        voice=2,
+                    )
+                )
+
+        elif texture == "direct_chorus_drive":
+            # Faithful full-band / orchestral chorus reduction: resonant root-octave/5th bass + steady mid chord pulse
+            bass_anchor = (bass, bass + 12) if (bass + 12) <= lh_ceiling else (bass, bass + 7)
+            beats_in_seg = max(2, int(round(seg_dur)))
+            b_dur = seg_dur / beats_in_seg
+            for b in range(beats_in_seg):
+                off = round(seg_start + b * b_dur, 4)
+                if b == 0:
+                    events.append(PianoEvent(pitches=bass_anchor, offset=off, duration=b_dur, velocity=82, voice=2))
+                elif beats_in_seg == 4 and b == 2:
+                    events.append(PianoEvent(pitches=(bass,), offset=off, duration=b_dur, velocity=72, voice=2))
+                else:
+                    events.append(PianoEvent(pitches=mid_voicing, offset=off, duration=b_dur, velocity=66, voice=2))
+
+        elif texture in ("jazz_waltz_comp", "jazz_rootless_comp", "jazz_quartal_comp"):
+            # Authentic Bill Evans / Cool Jazz LH: Type A/B rootless voicings or quartal ('So What') voicings
+            if texture == "jazz_quartal_comp":
+                jazz_voicing = _build_quartal_voicing(parsed, prev_voicing=last_voicing, min_midi=48, max_midi=lh_ceiling)
+            else:
+                jazz_voicing = _build_bill_evans_rootless_voicing(parsed, prev_voicing=last_voicing, min_midi=48, max_midi=lh_ceiling)
             last_voicing = jazz_voicing
             if texture == "jazz_waltz_comp" and seg_dur >= 2.8:
+                # Waltz for Debby rhythmic displacement: warm bass on 1 -> sustained rootless voicing on 2 -> gentle upbeat lift on 2.5/3
                 events.append(PianoEvent(pitches=(bass,), offset=seg_start, duration=1.0, velocity=62, voice=2))
-                events.append(PianoEvent(pitches=jazz_voicing, offset=round(seg_start + 1.0, 4), duration=round(seg_dur - 1.0, 4), velocity=54, voice=2))
+                events.append(PianoEvent(pitches=jazz_voicing, offset=round(seg_start + 1.0, 4), duration=1.5, velocity=56, voice=2))
+                events.append(PianoEvent(pitches=jazz_voicing, offset=round(seg_start + 2.5, 4), duration=round(seg_dur - 2.5, 4), velocity=46, voice=2))
+            elif texture == "jazz_quartal_comp" and seg_dur >= 2.5:
+                # Spacious modal ballad / quartal pad with gentle arpeggiated roll
+                events.append(PianoEvent(pitches=(bass,), offset=seg_start, duration=1.0, velocity=54, voice=2, slur_start=True))
+                events.append(
+                    PianoEvent(
+                        pitches=jazz_voicing,
+                        offset=round(seg_start + 1.0, 4),
+                        duration=round(seg_dur - 1.0, 4),
+                        velocity=50,
+                        voice=2,
+                        articulations=("arpeggiate",),
+                        slur_stop=True,
+                    )
+                )
+            elif seg_dur >= 2.5:
+                # Syncopated Bill Evans rootless comping (dotted-quarter + upbeat anticipation)
+                events.append(PianoEvent(pitches=jazz_voicing, offset=seg_start, duration=1.5, velocity=58, voice=2))
+                events.append(PianoEvent(pitches=jazz_voicing, offset=round(seg_start + 1.5, 4), duration=round(seg_dur - 1.5, 4), velocity=48, voice=2))
             else:
-                half = seg_dur / 2.0
-                events.append(PianoEvent(pitches=jazz_voicing, offset=seg_start, duration=half, velocity=56, voice=2))
-                events.append(PianoEvent(pitches=jazz_voicing, offset=round(seg_start + half, 4), duration=seg_dur - half, velocity=50, voice=2))
+                events.append(PianoEvent(pitches=jazz_voicing, offset=seg_start, duration=seg_dur, velocity=54, voice=2))
+
+        elif texture == "impressionist_pedal_mist":
+            # Debussy atmospheric pedal point: deep resonant open-5th (root-pos) or octave (slash/dim) + floating non-clashing color cloud
+            chord_pcs = set(parsed.pitch_classes)
+            has_root_fifth = parsed.bass_pc == parsed.root_pc and ((parsed.root_pc + 7) % 12 in chord_pcs)
+            pedal_anchor = (bass, bass + 7) if has_root_fifth else (bass, bass + 12)
+            raw_cloud = _build_quartal_voicing(parsed, prev_voicing=last_voicing, min_midi=52, max_midi=lh_ceiling)
+            # Filter any added color tone (e.g. 9th) that clashes by a minor 2nd/9th against the active melody
+            safe_cloud = tuple(p for p in raw_cloud if not clashes_with_melody(p, chord_pcs))
+            cloud = safe_cloud if len(safe_cloud) >= 2 else mid_voicing
+            last_voicing = cloud
+            if seg_dur >= 2.5:
+                events.append(PianoEvent(pitches=pedal_anchor, offset=seg_start, duration=1.0, velocity=50, voice=2, slur_start=True))
+                events.append(
+                    PianoEvent(
+                        pitches=cloud,
+                        offset=round(seg_start + 1.0, 4),
+                        duration=round(seg_dur - 1.0, 4),
+                        velocity=44,
+                        voice=2,
+                        articulations=("arpeggiate",),
+                        slur_stop=True,
+                    )
+                )
+            else:
+                events.append(PianoEvent(pitches=pedal_anchor, offset=seg_start, duration=seg_dur, velocity=48, voice=2))
 
         elif texture == "impressionist_shimmer":
-            # Extensible Ravel / French Impressionism shimmering open-5th/9th broken harp figure
-            fifth = bass + ((parsed.root_pc + 7 - bass) % 12 or 7)
-            ninth = min(lh_ceiling, bass + 14)
-            shimmer = [bass, fifth, bass + 12, ninth, mid_voicing[-1], fifth]
+            # Ravel / Debussy shimmering open-5th + 9th/7th crystalline harp figure (melody- and quality-safe)
+            chord_pcs = set(parsed.pitch_classes)
+            fifth_cand = bass + ((parsed.root_pc + 7 - bass) % 12 or 7)
+            fifth = fifth_cand if fifth_cand % 12 in chord_pcs else (mid_voicing[0] if mid_voicing else bass + 7)
+            octave = min(lh_ceiling, bass + 12)
+            ninth_cand = min(lh_ceiling, bass + 14)
+            is_dim = parsed.quality in ("dim", "dim7", "m7b5", "hdim7")
+            use_ninth = (not is_dim) and (parsed.bass_pc == parsed.root_pc) and (not clashes_with_melody(ninth_cand, chord_pcs))
+            color_top = ninth_cand if use_ninth else mid_voicing[-1]
+            color_mid = mid_voicing[0] if mid_voicing else octave
+            shimmer = [bass, fifth, octave, color_top, color_mid, fifth]
             n_notes = max(3, int(round(seg_dur * 2)))
             step = seg_dur / n_notes
             for i in range(n_notes):
@@ -576,7 +790,7 @@ def _generate_lh_pattern(
                         pitches=(shimmer[i % len(shimmer)],),
                         offset=round(seg_start + i * step, 4),
                         duration=step,
-                        velocity=52 + (i % 3) * 3,
+                        velocity=50 + (i % 3) * 3,
                         voice=2,
                         slur_start=(i == 0),
                         slur_stop=(i == n_notes - 1),
@@ -584,11 +798,13 @@ def _generate_lh_pattern(
                 )
 
         elif texture == "rachmaninoff_surge":
-            # Extensible Russian Romantic cathedral bell bass octave + sweeping 2-octave arch wave
-            fifth = bass + 7
+            # Rachmaninoff wide 2-octave sonic canvas: cathedral bass octave -> 5th -> 8ve -> 10th -> upper chord tone -> arch return
+            fifth = bass + ((parsed.root_pc + 7 - bass) % 12 or 7)
             octave = bass + 12
-            top_tone = min(lh_ceiling, mid_voicing[-1])
-            wave = [bass, fifth, octave, top_tone, octave, fifth]
+            third_iv = 3 if ("m" in parsed.quality and "maj" not in parsed.quality) or "dim" in parsed.quality else 4
+            tenth = min(lh_ceiling, octave + third_iv)
+            top_tone = min(lh_ceiling, max(tenth, mid_voicing[-1]))
+            wave = [bass, fifth, octave, tenth, top_tone, octave]
             n_notes = max(4, int(round(seg_dur * 2)))
             step = seg_dur / n_notes
             for i in range(n_notes):
@@ -598,13 +814,34 @@ def _generate_lh_pattern(
                         pitches=pitches,
                         offset=round(seg_start + i * step, 4),
                         duration=step,
-                        velocity=86 if i == 0 else 68 + (i % 3) * 4,
+                        velocity=88 if i == 0 else (68 + (i % 3) * 4),
                         voice=2,
                         articulations=("accent",) if i == 0 else (),
                         slur_start=(i == 0),
                         slur_stop=(i == n_notes - 1),
                     )
                 )
+
+        elif texture == "rachmaninoff_bells":
+            # Russian Orthodox cathedral bells (Campanelli): tolling low bass octaves + resonant swelling mid chords
+            bell_top = voice_lead_chord(
+                parsed,
+                center_midi=min(58, lh_ceiling - 2),
+                max_span=10,
+                num_voices=3,
+                prev_voicing=last_voicing,
+                min_midi=48,
+                max_midi=lh_ceiling,
+            )
+            last_voicing = bell_top
+            if seg_dur >= 2.8:
+                events.append(PianoEvent(pitches=(bass, bass + 12), offset=seg_start, duration=1.0, velocity=98, voice=2, articulations=("accent", "tenuto")))
+                events.append(PianoEvent(pitches=bell_top, offset=round(seg_start + 1.0, 4), duration=1.0, velocity=86, voice=2, articulations=("tenuto",)))
+                events.append(PianoEvent(pitches=bell_top, offset=round(seg_start + 2.0, 4), duration=round(seg_dur - 2.0, 4), velocity=90, voice=2, articulations=("accent",)))
+            else:
+                half = seg_dur / 2.0
+                events.append(PianoEvent(pitches=(bass, bass + 12), offset=seg_start, duration=half, velocity=98, voice=2, articulations=("accent", "tenuto")))
+                events.append(PianoEvent(pitches=bell_top, offset=round(seg_start + half, 4), duration=seg_dur - half, velocity=88, voice=2, articulations=("tenuto",)))
 
         elif texture == "chopin_waltz_lh":
             # Signature Ballade No. 1 / Nocturne rocking pulse:
@@ -953,28 +1190,136 @@ def _realize_rh_melody(
                         slur_stop=is_last,
                     )
                 )
-        elif rh_style in ("jazz_melody_shells", "impressionist_planing", "russian_cantabile"):
-            # Extensible multi-style RH voicings (shells/planing/Russian inner-thumb support)
-            pitches = [top_p]
-            if is_strong_beat or dur >= 1.0:
-                preferred_ivs = (
-                    (5, 7, 10) if rh_style == "impressionist_planing"
-                    else (4, 3, 7, 10) if rh_style == "jazz_melody_shells"
-                    else (3, 4, 5, 8, 9)
+        elif rh_style in ("direct_melody", "solo_melody"):
+            # Faithful unornamented melody: exact pitches, exact rhythms, zero added turns
+            events.append(
+                PianoEvent(
+                    pitches=(top_p,),
+                    offset=off,
+                    duration=dur,
+                    velocity=n.velocity,
+                    voice=1,
+                    slur_start=is_first,
+                    slur_stop=is_last,
                 )
-                for iv in preferred_ivs:
-                    cand = top_p - iv
-                    if cand % 12 in chord_pcs and all(abs(cand - p) >= 2 for p in pitches):
+            )
+
+        elif rh_style == "direct_harmony_fill":
+            # Faithful piano reduction chorus: exact melody on top + 1-2 clean chord tones underneath on strong/long notes
+            pitches = [top_p]
+            if is_strong_beat or dur >= 1.5:
+                for cand in range(top_p - 3, top_p - 10, -1):
+                    if cand % 12 in chord_pcs and all(abs(cand - p) >= 3 for p in pitches):
                         pitches.append(cand)
-                        if len(pitches) >= (3 if rh_style == "russian_cantabile" else 2):
+                        if len(pitches) == 3:
                             break
             events.append(
                 PianoEvent(
                     pitches=tuple(sorted(pitches)),
                     offset=off,
                     duration=dur,
-                    velocity=min(106, n.velocity + (6 if rh_style == "russian_cantabile" else 0)),
+                    velocity=min(104, n.velocity + 4),
                     voice=1,
+                    slur_start=is_first,
+                    slur_stop=is_last,
+                )
+            )
+
+        elif rh_style == "jazz_locked_hands":
+            # Bill Evans / George Shearing block-chord locked hands (close 3-4 note jazz harmony + 9th/13th colors, span <= 12)
+            pitches = [top_p]
+            extra_pcs = {pc for pc in ((chord.root_pc + 2) % 12, (chord.root_pc + 9) % 12) if (pc - top_p) % 12 not in (1, 11)}
+            color_pcs = set(chord_pcs) | extra_pcs
+            if is_strong_beat or dur >= 0.75:
+                for cand in range(top_p - 2, top_p - 11, -1):
+                    if cand % 12 in color_pcs and all(abs(cand - p) >= 2 for p in pitches):
+                        pitches.append(cand)
+                        if len(pitches) == 3:
+                            break
+                if dur >= 1.5 and top_p - 12 >= 55 and all(abs((top_p - 12) - p) >= 2 for p in pitches):
+                    pitches.append(top_p - 12)
+            events.append(
+                PianoEvent(
+                    pitches=tuple(sorted(pitches)),
+                    offset=off,
+                    duration=dur,
+                    velocity=min(100, n.velocity + 2),
+                    voice=1,
+                    articulations=("arpeggiate",) if len(pitches) >= 4 else (),
+                    slur_start=is_first,
+                    slur_stop=is_last,
+                )
+            )
+
+        elif rh_style == "russian_climax_chords":
+            # Rachmaninoff Maestoso symphonic 4-note octave-framed chords (span == 12, rolled on long climactic notes)
+            low_oct = top_p - 12
+            pitches = [low_oct, top_p]
+            if is_strong_beat or dur >= 0.75:
+                for cand in range(top_p - 3, low_oct + 2, -1):
+                    if cand % 12 in chord_pcs and all(abs(cand - p) >= 3 for p in pitches):
+                        pitches.append(cand)
+                        if len(pitches) == 4:
+                            break
+            events.append(
+                PianoEvent(
+                    pitches=tuple(sorted(pitches)),
+                    offset=off,
+                    duration=dur,
+                    velocity=min(118, n.velocity + 18),
+                    voice=1,
+                    articulations=("accent", "arpeggiate") if (len(pitches) >= 4 and dur >= 1.5) else (("accent",) if is_strong_beat else ()),
+                    slur_start=is_first,
+                    slur_stop=is_last,
+                )
+            )
+
+        elif rh_style in ("jazz_melody_shells", "impressionist_planing", "russian_cantabile"):
+            # Idiomatic multi-style RH voicings:
+            # - jazz_melody_shells: 3rd/7th guide-tone shells + 9th/13th colors
+            # - impressionist_planing: Debussy/Ravel parallel open 4ths/5ths & modal planing intervals
+            # - russian_cantabile: Rachmaninoff warm inner-thumb singing 3rds/6ths/chord fill
+            pitches = [top_p]
+            if is_strong_beat or dur >= 1.0:
+                if rh_style == "impressionist_planing":
+                    # Parallel open 4ths/5ths + 7ths/9ths constrained to chord or non-clashing color tones
+                    extra_pcs = {pc for pc in ((chord.root_pc + 2) % 12, (chord.root_pc + 9) % 12) if (pc - top_p) % 12 not in (1, 11)}
+                    planing_pcs = set(chord_pcs) | extra_pcs
+                    for iv in (5, 7, 10, 4, 3):
+                        cand = top_p - iv
+                        if cand % 12 in planing_pcs and all(abs(cand - p) >= 3 for p in pitches):
+                            pitches.append(cand)
+                            if len(pitches) == 3:
+                                break
+                elif rh_style == "jazz_melody_shells":
+                    # Prefer guide tones (3rd, 7th) and lush 9th/13th extensions underneath melody
+                    guide_pcs = {
+                        (chord.root_pc + iv) % 12
+                        for iv in chord.intervals
+                        if iv in (3, 4, 9, 10, 11, 14)
+                    } or set(chord_pcs)
+                    for iv in (4, 3, 7, 9, 10):
+                        cand = top_p - iv
+                        if cand % 12 in guide_pcs and all(abs(cand - p) >= 2 for p in pitches):
+                            pitches.append(cand)
+                            if len(pitches) == 2:
+                                break
+                else:
+                    # russian_cantabile: warm Rachmaninoff thumb inner harmony (rich 3rds/6ths/chord body)
+                    for iv in (3, 4, 5, 8, 9):
+                        cand = top_p - iv
+                        if cand % 12 in chord_pcs and all(abs(cand - p) >= 3 for p in pitches):
+                            pitches.append(cand)
+                            if len(pitches) == 3:
+                                break
+            events.append(
+                PianoEvent(
+                    pitches=tuple(sorted(pitches)),
+                    offset=off,
+                    duration=dur,
+                    velocity=min(108, n.velocity + (6 if rh_style == "russian_cantabile" else 0)),
+                    voice=1,
+                    articulations=("arpeggiate",) if (rh_style == "russian_cantabile" and len(pitches) >= 3 and dur >= 1.5) else (),
                     slur_start=is_first,
                     slur_stop=is_last,
                 )
@@ -1189,6 +1534,7 @@ def realize_arrangement(
 
         rh_pitches = [p for ev in rh_events for p in ev.pitches]
         rh_min = min(rh_pitches) if rh_pitches else 64
+        rh_pcs = sorted({p % 12 for p in rh_pitches})
 
         # Realize LH
         if "left_hand" in override:
@@ -1202,6 +1548,7 @@ def realize_arrangement(
                 rh_min_pitch=rh_min,
                 bar_index=idx - 1,
                 prev_chord_symbol=prev_chord_symbol,
+                rh_pcs=rh_pcs,
             )
         prev_chord_symbol = chords[-1].symbol if chords else prev_chord_symbol
 

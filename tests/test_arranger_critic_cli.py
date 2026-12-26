@@ -40,12 +40,55 @@ class TestArrangerCriticAndCLI(unittest.TestCase):
             self.assertGreater(report.stats["estimated_duration_sec"], 10.0)
 
     def test_multi_style_presets_and_duration_critic(self) -> None:
-        for style_id in ("chopin-waltz", "ravel-impressionist", "bill-evans-jazz", "rachmaninoff-romantic"):
-            plan = create_arrangement_plan(self.lead, style_id=style_id, target_meter="3/4")
-            score = realize_arrangement(self.lead, ArrangementSpec(plan=plan))
-            report = critique_score(score)
-            self.assertTrue(report.passed, f"{style_id} failed: {report.summary} {report.issues}")
-            self.assertGreaterEqual(report.score, 90.0)
+        from piano_arranger.arranger import _build_bill_evans_rootless_voicing
+        from piano_arranger.styles import list_styles
+        from piano_arranger.theory import parse_chord
+
+        all_styles = list_styles()
+        self.assertGreaterEqual(len(all_styles), 13)
+        style_ids = [s.id for s in all_styles]
+        for expected_id in (
+            "direct-transcription",
+            "bill-evans-jazz",
+            "cool-jazz",
+            "rachmaninoff-romantic",
+            "russian-romantic",
+            "french-impressionism",
+            "debussy-impressionist",
+            "ravel-impressionist",
+        ):
+            self.assertIn(expected_id, style_ids)
+
+        # Verify ALL 13 style presets pass playability & theory critic cleanly in both 3/4 and 4/4!
+        for style_id in style_ids:
+            for meter in ("3/4", "4/4"):
+                plan = create_arrangement_plan(self.lead, style_id=style_id, target_meter=meter)
+                score = realize_arrangement(self.lead, ArrangementSpec(plan=plan))
+                report = critique_score(score)
+                self.assertTrue(report.passed, f"{style_id} ({meter}) failed: {report.summary} {report.issues}")
+                self.assertGreaterEqual(report.score, 90.0, f"{style_id} ({meter}) low score: {report.issues}")
+                self.assertLessEqual(report.stats["max_rh_span_semitones"], 12)
+                self.assertLessEqual(report.stats["max_lh_span_semitones"], 12)
+
+        # Verify Direct Transcription strictly preserves harmony (reharmonize="none") and tempo_scale=1.0
+        plan_direct = create_arrangement_plan(self.lead, style_id="direct-transcription")
+        self.assertTrue(all(sec.reharmonize == "none" for sec in plan_direct.sections))
+        self.assertTrue(all(sec.tempo_scale == 1.0 for sec in plan_direct.sections))
+
+        # Verify Bill Evans rootless Type A/B voicings omit the root and voice-lead ii -> V -> I smoothly
+        v_ii = _build_bill_evans_rootless_voicing(parse_chord("Dm7"), prev_voicing=None)
+        v_v = _build_bill_evans_rootless_voicing(parse_chord("G7"), prev_voicing=v_ii)
+        v_i = _build_bill_evans_rootless_voicing(parse_chord("Cmaj7"), prev_voicing=v_v)
+        for ch_sym, voicing in (("Dm7", v_ii), ("G7", v_v), ("Cmaj7", v_i)):
+            parsed = parse_chord(ch_sym)
+            pcs = {p % 12 for p in voicing}
+            self.assertNotIn(parsed.root_pc, pcs, f"Bill Evans rootless {ch_sym} should omit root: {voicing}")
+            self.assertLessEqual(voicing[-1] - voicing[0], 11)
+        # Smooth voice leading between Dm7 -> G7 -> Cmaj7 (average voice movement <= 3 semitones)
+        vl_ii_v = sum(min(abs(p - pp) for pp in v_ii) for p in v_v) / len(v_v)
+        vl_v_i = sum(min(abs(p - pp) for pp in v_v) for p in v_i) / len(v_i)
+        self.assertLessEqual(vl_ii_v, 3.0)
+        self.assertLessEqual(vl_v_i, 3.0)
 
         # Verify pacing/duration audit flags compressed arrangements cleanly
         plan_waltz = create_arrangement_plan(self.lead, style_id="chopin-waltz", target_meter="3/4")
