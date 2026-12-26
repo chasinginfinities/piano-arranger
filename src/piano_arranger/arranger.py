@@ -204,12 +204,23 @@ def _reharmonize_chord(
         return f"{root_s}/{bass_s}"
 
     if mode == "hisaishi_color":
-        # Joe Hisaishi Ghibli warmth: non-destructive add9 / m7 extensions on plain root-position triads
+        # Joe Hisaishi Studio Ghibli & Piano Stories harmonic palette:
+        # lush maj9 / add9 / m9 / m11 / 9sus4 extensions that give chords luminous open-air nostalgia.
         if parsed.bass_pc == parsed.root_pc:
-            if parsed.quality in ("", "maj", "M") and parsed.root_pc in (key.tonic_pc, subdom_pc):
+            if parsed.root_pc == dom_pc and key.mode == "major" and parsed.quality in ("", "maj", "M", "7"):
+                return f"{parsed.root_name}9sus4" if is_cadence_bar else f"{parsed.root_name}7sus4"
+            if parsed.quality in ("", "maj", "M"):
+                if parsed.root_pc == subdom_pc:
+                    return f"{parsed.root_name}maj9"
+                if parsed.root_pc == key.tonic_pc:
+                    return f"{parsed.root_name}maj9" if (bar_idx_in_section % 2 == 1) else f"{parsed.root_name}add9"
                 return f"{parsed.root_name}add9"
+            if parsed.quality in ("maj7", "M7"):
+                return f"{parsed.root_name}maj9"
             if parsed.quality in ("m", "min"):
-                return f"{parsed.root_name}m7"
+                return f"{parsed.root_name}m11" if (bar_idx_in_section % 2 == 1) else f"{parsed.root_name}m9"
+            if parsed.quality in ("m7", "min7"):
+                return f"{parsed.root_name}m9"
         return chord_sym
 
     if mode == "jazz_color":
@@ -772,8 +783,8 @@ def _generate_lh_pattern(
                 events.append(PianoEvent(pitches=jazz_voicing, offset=seg_start, duration=seg_dur, velocity=54, voice=2))
 
         elif texture == "hisaishi_quartal_wash":
-            # Joe Hisaishi nostalgic Ghibli wave (One Summer's Day / Piano Stories):
-            # wide open-5th + shimmering add9/10th broken chord (melody- and quality-safe, zero mud)
+            # Joe Hisaishi nostalgic Ghibli canvas (One Summer's Day / Ashitaka and San / Piano Stories):
+            # Breathing, airy, asymmetric open-5th + 9th/11th/maj7 phrases (3-5 attacks/bar — NEVER a robotic 8th-note treadmill!)
             chord_pcs = set(parsed.pitch_classes)
             wash_bass = choose_bass_pitch(bass_pc_use, low=43, high=54) if (seg_start > 0 and seg_dur <= 1.6) else bass
             fifth_cand = wash_bass + ((parsed.root_pc + 7 - wash_bass) % 12 or 7)
@@ -783,48 +794,67 @@ def _generate_lh_pattern(
                 else (mid_voicing[0] if mid_voicing else min(lh_ceiling, wash_bass + 7))
             )
             octave = min(lh_ceiling, wash_bass + 12)
-            ninth_cand = wash_bass + 14
-            ninth_pc = ninth_cand % 12
+            # Build lush Hisaishi upper color tone (prefer true 9th, 11th on minor, or maj7/3rd — keep rich extensions!)
+            is_minor = ("m" in parsed.quality and "maj" not in parsed.quality) and "dim" not in parsed.quality
             is_dim = parsed.quality in ("dim", "dim7", "m7b5", "hdim7")
-            ninth_safe = (
-                (not is_dim)
-                and (parsed.bass_pc == parsed.root_pc)
-                and (ninth_cand <= lh_ceiling)
-                and all((ninth_pc - cp) % 12 not in (1, 11) for cp in chord_pcs)
-                and (not clashes_with_melody(ninth_cand, chord_pcs))
+            ninth_cand = wash_bass + 14
+            eleventh_cand = wash_bass + 17
+            seventh_iv = 10 if (is_minor or "7" in parsed.quality or "9" in parsed.quality or "sus" in parsed.quality) else 11
+            seventh_cand = wash_bass + seventh_iv
+
+            color_top = mid_voicing[-1] if mid_voicing else octave
+            if not is_dim and parsed.bass_pc == parsed.root_pc:
+                if ninth_cand <= lh_ceiling:
+                    color_top = ninth_cand
+                elif is_minor and eleventh_cand <= lh_ceiling:
+                    color_top = eleventh_cand
+            color_second = (
+                eleventh_cand
+                if (is_minor and eleventh_cand <= lh_ceiling and abs(eleventh_cand - color_top) >= 2)
+                else (seventh_cand if (not is_dim and 48 <= seventh_cand <= lh_ceiling and abs(seventh_cand - color_top) >= 2) else (mid_voicing[0] if mid_voicing else fifth))
             )
-            third_iv = 3 if ("m" in parsed.quality and "maj" not in parsed.quality) or "dim" in parsed.quality else 4
-            tenth = octave + third_iv
-            if tenth <= lh_ceiling and (tenth % 12) in chord_pcs:
-                top_tone = tenth
+            bell_pair = tuple(sorted({p for p in (color_second, color_top) if 48 <= p <= lh_ceiling})) or (color_top,)
+            if len(bell_pair) >= 2 and (bell_pair[-1] - bell_pair[0]) > 10:
+                bell_pair = (bell_pair[-1],)
+
+            if seg_dur >= 3.8:
+                # Rotate 3 organic, breathing 4/4 Ghibli phrases so LH feels alive, poetic, and spacious
+                mode_idx = bar_index % 3
+                if mode_idx == 0:
+                    # Open Bell Space (3 attacks): bass (q) -> 5th (q) -> rolled 9th/11th shimmer (half)
+                    events.append(PianoEvent(pitches=(wash_bass,), offset=seg_start, duration=1.0, velocity=62, voice=2, slur_start=True))
+                    events.append(PianoEvent(pitches=(fifth,), offset=round(seg_start + 1.0, 4), duration=1.0, velocity=54, voice=2))
+                    events.append(PianoEvent(pitches=bell_pair, offset=round(seg_start + 2.0, 4), duration=round(seg_dur - 2.0, 4), velocity=50, voice=2, articulations=("arpeggiate",) if len(bell_pair) >= 2 else (), slur_stop=True))
+                elif mode_idx == 1:
+                    # Asymmetric Rising Wave (5 attacks): bass(0.5) -> 5th(0.5) -> 9th/color(1.5) -> inner echo(0.5) -> settle(1.0)
+                    events.append(PianoEvent(pitches=(wash_bass,), offset=seg_start, duration=0.5, velocity=64, voice=2, slur_start=True))
+                    events.append(PianoEvent(pitches=(fifth,), offset=round(seg_start + 0.5, 4), duration=0.5, velocity=56, voice=2))
+                    events.append(PianoEvent(pitches=(color_top,), offset=round(seg_start + 1.0, 4), duration=1.5, velocity=54, voice=2))
+                    events.append(PianoEvent(pitches=(color_second,), offset=round(seg_start + 2.5, 4), duration=0.5, velocity=48, voice=2))
+                    events.append(PianoEvent(pitches=(fifth,), offset=round(seg_start + 3.0, 4), duration=round(seg_dur - 3.0, 4), velocity=46, voice=2, slur_stop=True))
+                else:
+                    # Syncopated Singing Tenor (4 attacks): dotted-q bass(1.5) -> 5th(0.5) -> warm color chord(1.0) -> gentle ring(1.0)
+                    events.append(PianoEvent(pitches=(wash_bass,), offset=seg_start, duration=1.5, velocity=64, voice=2, slur_start=True))
+                    events.append(PianoEvent(pitches=(fifth,), offset=round(seg_start + 1.5, 4), duration=0.5, velocity=54, voice=2))
+                    events.append(PianoEvent(pitches=bell_pair, offset=round(seg_start + 2.0, 4), duration=1.0, velocity=52, voice=2))
+                    events.append(PianoEvent(pitches=(octave,), offset=round(seg_start + 3.0, 4), duration=round(seg_dur - 3.0, 4), velocity=46, voice=2, slur_stop=True))
+            elif seg_dur >= 2.8:
+                # Breathing 3/4 Ghibli phrase: alternate open-space (1+2) and flowing-arch (0.5+0.5+1.0+1.0)
+                if bar_index % 2 == 0:
+                    events.append(PianoEvent(pitches=(wash_bass,), offset=seg_start, duration=1.0, velocity=62, voice=2, slur_start=True))
+                    events.append(PianoEvent(pitches=bell_pair, offset=round(seg_start + 1.0, 4), duration=round(seg_dur - 1.0, 4), velocity=52, voice=2, articulations=("arpeggiate",) if len(bell_pair) >= 2 else (), slur_stop=True))
+                else:
+                    events.append(PianoEvent(pitches=(wash_bass,), offset=seg_start, duration=0.5, velocity=64, voice=2, slur_start=True))
+                    events.append(PianoEvent(pitches=(fifth,), offset=round(seg_start + 0.5, 4), duration=0.5, velocity=56, voice=2))
+                    events.append(PianoEvent(pitches=(color_top,), offset=round(seg_start + 1.0, 4), duration=1.0, velocity=54, voice=2))
+                    events.append(PianoEvent(pitches=(color_second,), offset=round(seg_start + 2.0, 4), duration=round(seg_dur - 2.0, 4), velocity=48, voice=2, slur_stop=True))
+            elif seg_dur >= 1.5:
+                # Spacious half-bar harmonic move: root(0.5) -> 5th(0.5) -> lingering color tone
+                events.append(PianoEvent(pitches=(wash_bass,), offset=seg_start, duration=0.5, velocity=62, voice=2, slur_start=True))
+                events.append(PianoEvent(pitches=(fifth,), offset=round(seg_start + 0.5, 4), duration=0.5, velocity=54, voice=2))
+                events.append(PianoEvent(pitches=(color_top,), offset=round(seg_start + 1.0, 4), duration=round(seg_dur - 1.0, 4), velocity=50, voice=2, slur_stop=True))
             else:
-                non_oct = [p for p in reversed(mid_voicing) if p != octave]
-                top_tone = non_oct[0] if non_oct else (mid_voicing[-1] if mid_voicing else octave)
-            color_peak = ninth_cand if ninth_safe else top_tone
-            n_notes = max(2, int(round(seg_dur * 2)))
-            if n_notes == 2:
-                wash_seq = [wash_bass, fifth]
-            elif n_notes == 3:
-                wash_seq = [wash_bass, fifth, mid_voicing[0] if mid_voicing else octave]
-            elif n_notes == 4:
-                wash_seq = [wash_bass, fifth, octave, fifth]
-            elif n_notes == 8:
-                wash_seq = [wash_bass, fifth, octave, color_peak, top_tone, octave, fifth, octave]
-            else:
-                wash_seq = [wash_bass, fifth, octave, color_peak, octave, fifth]
-            step = seg_dur / n_notes
-            for i in range(n_notes):
-                events.append(
-                    PianoEvent(
-                        pitches=(wash_seq[i % len(wash_seq)],),
-                        offset=round(seg_start + i * step, 4),
-                        duration=step,
-                        velocity=64 if i == 0 else (54 + (i % 3) * 3),
-                        voice=2,
-                        slur_start=(i == 0),
-                        slur_stop=(i == n_notes - 1),
-                    )
-                )
+                events.append(PianoEvent(pitches=(wash_bass, fifth) if (fifth - wash_bass) <= 10 else (wash_bass,), offset=seg_start, duration=seg_dur, velocity=58, voice=2))
 
         elif texture == "hisaishi_ostinato":
             # Joe Hisaishi minimalist motoric ostinato (Summer / Spring):
@@ -1404,20 +1434,23 @@ def _realize_rh_melody(
             pitches = [top_p]
             if is_strong_beat or dur >= 1.0:
                 if rh_style == "hisaishi_quartal_rh":
-                    # Prioritize sparkling open 4ths/5ths & non-clashing add9 tones above Middle C (MIDI 60)
-                    ninth_pc = (chord.root_pc + 2) % 12
-                    ninth_ok = (
-                        chord.quality not in ("dim", "dim7", "m7b5", "hdim7")
-                        and all((ninth_pc - cp) % 12 not in (1, 11) for cp in chord_pcs)
-                        and (ninth_pc - top_p) % 12 not in (1, 11)
-                    )
-                    bell_pcs = set(chord_pcs) | ({ninth_pc} if ninth_ok else set())
-                    for iv in (5, 7, 4, 3, 9):
-                        cand = top_p - iv
-                        if cand >= 60 and cand % 12 in bell_pcs and all(abs(cand - p) >= 3 for p in pitches):
-                            pitches.append(cand)
-                            if len(pitches) == 3:
-                                break
+                    # Selective crystalline stacked-4th / open-5th / 9th / 11th bell support ONLY on longer
+                    # melodic anchor notes (dur >= 1.0) so moving phrases stay airy and uncluttered!
+                    if dur >= 1.0:
+                        is_dim = chord.quality in ("dim", "dim7", "m7b5", "hdim7")
+                        is_minor = ("m" in chord.quality and "maj" not in chord.quality) and not is_dim
+                        ext_pcs = (
+                            {(chord.root_pc + 2) % 12, (chord.root_pc + (5 if is_minor else 9)) % 12}
+                            if not is_dim
+                            else set()
+                        )
+                        bell_pcs = set(chord_pcs) | {pc for pc in ext_pcs if (pc - top_p) % 12 not in (1, 11)}
+                        for iv in (5, 7, 10, 4, 3):
+                            cand = top_p - iv
+                            if cand >= 60 and cand % 12 in bell_pcs and all(abs(cand - p) >= 2 for p in pitches):
+                                pitches.append(cand)
+                                if len(pitches) == 3:
+                                    break
                 elif rh_style == "impressionist_planing":
                     # Parallel open 4ths/5ths + 7ths/9ths constrained to chord or non-clashing color tones
                     extra_pcs = {pc for pc in ((chord.root_pc + 2) % 12, (chord.root_pc + 9) % 12) if (pc - top_p) % 12 not in (1, 11)}

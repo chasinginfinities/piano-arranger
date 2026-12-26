@@ -77,12 +77,27 @@ class TestArrangerCriticAndCLI(unittest.TestCase):
         self.assertTrue(all(sec.reharmonize == "none" for sec in plan_direct.sections))
         self.assertTrue(all(sec.tempo_scale == 1.0 for sec in plan_direct.sections))
 
-        # Verify Joe Hisaishi color reharmonization adds nostalgic add9 / m7 warmth cleanly
+        # Verify Joe Hisaishi color reharmonization adds lush maj9 / add9 / m9 / m11 / 9sus4 extensions
         c_maj = parse_key("C major")
         self.assertEqual(_reharmonize_chord("C", "hisaishi_color", c_maj, False, 0), "Cadd9")
-        self.assertEqual(_reharmonize_chord("F", "hisaishi_color", c_maj, False, 0), "Fadd9")
-        self.assertEqual(_reharmonize_chord("Am", "hisaishi_color", c_maj, False, 0), "Am7")
+        self.assertEqual(_reharmonize_chord("C", "hisaishi_color", c_maj, False, 1), "Cmaj9")
+        self.assertEqual(_reharmonize_chord("F", "hisaishi_color", c_maj, False, 0), "Fmaj9")
+        self.assertEqual(_reharmonize_chord("Am", "hisaishi_color", c_maj, False, 0), "Am9")
+        self.assertEqual(_reharmonize_chord("Am", "hisaishi_color", c_maj, False, 1), "Am11")
+        self.assertEqual(_reharmonize_chord("G", "hisaishi_color", c_maj, True, 0), "G9sus4")
         self.assertEqual(_reharmonize_chord("F/G", "hisaishi_color", c_maj, True, 0), "F/G")
+
+        # Verify extended Ghibli/Jazz chords parse cleanly with upper extensions preserved
+        lydian = parse_chord("Cmaj9#11")
+        self.assertIn(6, lydian.pitch_classes)  # F# (#11)
+        self.assertIn(2, lydian.pitch_classes)  # D (9th)
+        self.assertIn(11, lydian.pitch_classes)  # B (maj7)
+        six_nine = parse_chord("G69")
+        self.assertIn(4, six_nine.pitch_classes)  # E (6th)
+        self.assertIn(9, six_nine.pitch_classes)  # A (9th)
+        m11 = parse_chord("Bm11")
+        self.assertIn(4, m11.pitch_classes)  # E (11th)
+        self.assertIn(1, m11.pitch_classes)  # C# (9th)
 
         # Verify Bill Evans rootless Type A/B voicings omit the root and voice-lead ii -> V -> I smoothly
         v_ii = _build_bill_evans_rootless_voicing(parse_chord("Dm7"), prev_voicing=None)
@@ -162,6 +177,70 @@ class TestArrangerCriticAndCLI(unittest.TestCase):
         self.assertIn("HAND_SPAN_UNPLAYABLE", codes)
         self.assertIn("MEASURE_OVERFLOW", codes)
         self.assertIn("MUDDY_LOW_CHORD", codes)
+
+    def test_style_aware_critic_preserves_color_and_flags_lh_monotony(self) -> None:
+        from piano_arranger.models import ChordEvent
+
+        # Lush maj7 color rub (LH F#3 against RH G4 over plain 'G' triad) should be celebrated
+        # in coloristic styles (joe-hisaishi) rather than sanded down, while flagged in direct-transcription.
+        color_bar = ArrangedMeasure(
+            number=1,
+            time_signature=TimeSignature(4, 4),
+            key="G major",
+            chord_symbols=[ChordEvent(symbol="G", offset=0.0)],
+            right_hand=[PianoEvent(pitches=(67,), offset=0.0, duration=4.0, voice=1)],  # G4
+            left_hand=[PianoEvent(pitches=(43, 54), offset=0.0, duration=4.0, voice=2)],  # G2 + F#3
+        )
+        hisaishi_score = ArrangedScore(
+            title="Color Test",
+            arranger="test",
+            style_id="joe-hisaishi",
+            key="G major",
+            time_signature=TimeSignature(4, 4),
+            tempo_bpm=72.0,
+            measures=[color_bar],
+        )
+        direct_score = ArrangedScore(
+            title="Direct Test",
+            arranger="test",
+            style_id="direct-transcription",
+            key="G major",
+            time_signature=TimeSignature(4, 4),
+            tempo_bpm=72.0,
+            measures=[color_bar],
+        )
+        rep_hisaishi = critique_score(hisaishi_score)
+        rep_direct = critique_score(direct_score)
+        self.assertNotIn("HARMONIC_CLASH", {i.code for i in rep_hisaishi.issues})
+        self.assertIn("HARMONIC_CLASH", {i.code for i in rep_direct.issues})
+
+        # 12 consecutive bars of non-stop dense 8th-note LH patterns should trigger LH_MOTOR_MONOTONY info
+        dense_bars = [
+            ArrangedMeasure(
+                number=idx + 1,
+                time_signature=TimeSignature(4, 4),
+                key="G major",
+                dynamics="mp" if idx < 6 else "mf",
+                right_hand=[PianoEvent(pitches=(71,), offset=0.0, duration=4.0, voice=1)],
+                left_hand=[
+                    PianoEvent(pitches=(43 + (step % 4) * 3,), offset=step * 0.5, duration=0.5, voice=2)
+                    for step in range(8)
+                ],
+            )
+            for idx in range(12)
+        ]
+        monotony_score = ArrangedScore(
+            title="Monotony Test",
+            arranger="test",
+            style_id="joe-hisaishi",
+            key="G major",
+            time_signature=TimeSignature(4, 4),
+            tempo_bpm=72.0,
+            measures=dense_bars,
+        )
+        rep_mono = critique_score(monotony_score)
+        self.assertTrue(rep_mono.passed)
+        self.assertIn("LH_MOTOR_MONOTONY", {i.code for i in rep_mono.issues})
 
     def test_cli_end_to_end_plan_and_build(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

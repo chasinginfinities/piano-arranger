@@ -163,12 +163,23 @@ def critique_score(
     issues: List[CritiqueIssue] = []
     cur_tempo = score.tempo_bpm
 
+    # Style-aware tolerance: coloristic styles (Joe Hisaishi, Bill Evans/Cool Jazz, Debussy/Ravel)
+    # intentionally employ lush extensions (maj7, add9, m9, m11, #11, 13, quartals) and middle-register
+    # hand interlocking. Never sand down authentic harmonic color into vanilla triads!
+    style_lc = (score.style_id or "").lower()
+    is_coloristic = any(
+        tok in style_lc
+        for tok in ("hisaishi", "evans", "jazz", "impressionis", "debussy", "ravel")
+    )
+
     max_rh_span = 0
     max_lh_span = 0
     total_notes = 0
     total_duration_sec = 0.0
     textures = set()
     dynamics_seen: List[str] = []
+    consec_dense_lh_bars = 0
+    max_consec_dense_lh_bars = 0
 
     for m in score.measures:
         if m.tempo_bpm is not None:
@@ -179,13 +190,23 @@ def critique_score(
         if m.dynamics:
             dynamics_seen.append(m.dynamics)
 
+        # Track sustained non-stop dense 8th-note LH treadmill (anti-monotony musicality feedback)
+        lh_sounding = [ev for ev in m.left_hand if not ev.is_rest]
+        mq_bar = m.time_signature.measure_quarters
+        if len(lh_sounding) >= int(round(mq_bar * 2)) and all(ev.duration <= 0.55 for ev in lh_sounding):
+            consec_dense_lh_bars += 1
+            max_consec_dense_lh_bars = max(max_consec_dense_lh_bars, consec_dense_lh_bars)
+        else:
+            consec_dense_lh_bars = 0
+
         rh_stats = _check_hand_events(m, m.right_hand, "RH", cur_tempo, max_hand_span, issues)
         lh_stats = _check_hand_events(m, m.left_hand, "LH", cur_tempo, max_hand_span, issues)
         max_rh_span = max(max_rh_span, rh_stats["max_span"])
         max_lh_span = max(max_lh_span, lh_stats["max_span"])
         total_notes += rh_stats["notes"] + lh_stats["notes"]
 
-        # Hand crossing / collision check on simultaneous onsets
+        # Hand crossing / collision check on simultaneous onsets (allow subtle middle-register interlocking in coloristic styles)
+        crossing_margin = 5 if is_coloristic else 2
         for rh_ev in m.right_hand:
             if rh_ev.is_rest:
                 continue
@@ -196,10 +217,10 @@ def critique_score(
                 # Check time overlap
                 if lh_ev.offset < rh_ev.offset + rh_ev.duration - 1e-3 and rh_ev.offset < lh_ev.offset + lh_ev.duration - 1e-3:
                     lh_high = max(lh_ev.pitches)
-                    if rh_low < lh_high - 2:
+                    if rh_low < lh_high - crossing_margin:
                         issues.append(
                             CritiqueIssue(
-                                severity="warning",
+                                severity="info" if is_coloristic else "warning",
                                 code="HAND_CROSSING",
                                 measure=m.number,
                                 hand="BOTH",
@@ -212,11 +233,19 @@ def critique_score(
                         )
                         break
 
-        # Harmonic clash check: simultaneous non-chord minor-2nd clash between RH and LH
+        # Style-aware harmonic clash check:
+        # In classical/direct styles, flag simultaneous non-chord minor-2nd/9th rubs.
+        # In coloristic styles (Hisaishi, Jazz, Impressionism), celebrate upper extensions
+        # (9th, 11th, #11, 13th, maj7, quartals) and only flag unintended same-octave crunches (abs==1)
+        # outside both chord tones and idiomatic color extensions!
         chord_pcs: set[int] = set()
+        color_ext_pcs: set[int] = set()
         for c in m.chord_symbols:
             try:
-                chord_pcs.update(parse_chord(c.symbol).pitch_classes)
+                pc_obj = parse_chord(c.symbol)
+                chord_pcs.update(pc_obj.pitch_classes)
+                for ext_iv in (2, 5, 6, 9, 11):
+                    color_ext_pcs.add((pc_obj.root_pc + ext_iv) % 12)
             except ValueError:
                 pass
         if chord_pcs:
@@ -230,8 +259,16 @@ def critique_score(
                     if abs(rh_ev.offset - lh_ev.offset) <= 0.05:
                         for rp in rh_ev.pitches:
                             for lp in lh_ev.pitches:
-                                interval = abs(rp - lp) % 12
-                                if interval == 1 and (rp % 12 not in chord_pcs or lp % 12 not in chord_pcs):
+                                diff = abs(rp - lp)
+                                interval = diff % 12
+                                if is_coloristic:
+                                    # Only flag unintentional tight same-octave semitone crunch (diff == 1)
+                                    # where at least one pitch isn't even a chord or color-extension tone
+                                    allowed = chord_pcs | color_ext_pcs
+                                    is_clash = (diff == 1) and (rp % 12 not in allowed or lp % 12 not in allowed)
+                                else:
+                                    is_clash = (interval == 1) and (rp % 12 not in chord_pcs or lp % 12 not in chord_pcs)
+                                if is_clash:
                                     issues.append(
                                         CritiqueIssue(
                                             severity="warning",
@@ -249,6 +286,24 @@ def critique_score(
                                     break
                             if clash_reported:
                                 break
+
+    if max_consec_dense_lh_bars >= 12:
+        issues.append(
+            CritiqueIssue(
+                severity="info",
+                code="LH_MOTOR_MONOTONY",
+                measure=0,
+                hand="LH",
+                message=(
+                    f"{max_consec_dense_lh_bars} consecutive measures use continuous dense 8th-note LH patterns "
+                    "without breathing space."
+                ),
+                suggestion=(
+                    "Vary LH rhythm across phrases: leave open sustained fifths/pads when the melody moves, "
+                    "and answer with delicate inner counter-melodies when the melody holds long notes."
+                ),
+            )
+        )
 
     if len(score.measures) >= 8 and len(set(dynamics_seen)) <= 1:
         issues.append(

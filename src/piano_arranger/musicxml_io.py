@@ -70,12 +70,27 @@ _MUSICXML_HARMONY_KIND: Dict[str, str] = {
     "M7": "major-seventh",
     "m7": "minor-seventh",
     "6": "major-sixth",
+    "69": "major-sixth",
+    "6/9": "major-sixth",
     "m6": "minor-sixth",
+    "m69": "minor-sixth",
     "sus2": "suspended-second",
     "sus4": "suspended-fourth",
+    "7sus4": "suspended-fourth",
+    "9sus4": "suspended-fourth",
+    "13sus4": "suspended-fourth",
     "9": "dominant-ninth",
+    "11": "dominant-11th",
+    "13": "dominant-13th",
     "maj9": "major-ninth",
+    "maj7#11": "major-seventh",
+    "maj9#11": "major-ninth",
     "m9": "minor-ninth",
+    "m11": "minor-11th",
+    "mM7": "major-minor",
+    "mmaj7": "major-minor",
+    "add9": "major",
+    "madd9": "minor",
 }
 
 
@@ -255,6 +270,17 @@ def _emit_harmony(measure_el: ET.Element, chord: ParsedChord) -> None:
     kind_text = _MUSICXML_HARMONY_KIND.get(chord.quality, "major")
     kind_el = ET.SubElement(harm, "kind", {"text": chord.quality})
     kind_el.text = kind_text
+
+    if "add9" in chord.quality or chord.quality in ("69", "6/9", "m69"):
+        deg = ET.SubElement(harm, "degree")
+        ET.SubElement(deg, "degree-value").text = "9"
+        ET.SubElement(deg, "degree-alter").text = "0"
+        ET.SubElement(deg, "degree-type").text = "add"
+    if "#11" in chord.quality:
+        deg = ET.SubElement(harm, "degree")
+        ET.SubElement(deg, "degree-value").text = "11"
+        ET.SubElement(deg, "degree-alter").text = "1"
+        ET.SubElement(deg, "degree-type").text = "add"
 
     if chord.bass_name != chord.root_name:
         bass_el = ET.SubElement(harm, "bass")
